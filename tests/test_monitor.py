@@ -16,6 +16,7 @@ from monitor import (
     parse_offers,
     parse_telegram_chat_ids,
     run,
+    send_telegram,
 )
 
 
@@ -213,6 +214,20 @@ class FilterAndNotificationTests(unittest.TestCase):
                     b"{}",
                     error_context="Telegram API",
                 )
+
+    def test_telegram_request_declares_json_content_type(self) -> None:
+        captured = {}
+
+        def fake_urlopen(request, timeout):
+            captured["request"] = request
+            return BytesIO(b'{"ok":true}')
+
+        with patch("monitor.urlopen", side_effect=fake_urlopen):
+            send_telegram("<b>Test</b>", "test-token", "123")
+
+        request = captured["request"]
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(json.loads(request.data)["text"], "<b>Test</b>")
 
     def test_message_escapes_html_and_contains_deep_link(self) -> None:
         message = format_message(self.offer)

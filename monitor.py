@@ -672,7 +672,12 @@ def send_telegram(message: str, token: str, chat_id: str) -> None:
             "disable_web_page_preview": False,
         }
     ).encode("utf-8")
-    response = _request(endpoint, payload, error_context="Telegram API")
+    response = _request(
+        endpoint,
+        payload,
+        error_context="Telegram API",
+        extra_headers={"Content-Type": "application/json"},
+    )
     try:
         result = json.loads(response)
     except json.JSONDecodeError as exc:
