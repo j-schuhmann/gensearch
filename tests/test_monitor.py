@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from unittest.mock import patch
 
 from monitor import (
@@ -623,7 +623,10 @@ class OfferParsingTests(unittest.TestCase):
         source = {
             "id": "arwag",
             "name": "ARWAG",
-            "url": "https://www.arwag.at/immobiliensuche/",
+            "urls": {
+                "miete": "https://rent.example.test/immobiliensuche/#suche:rent",
+                "mietkauf": "https://buy.example.test/immobiliensuche/#suche:rentToBuy",
+            },
         }
         rent_card = """
         <div class="app-ObjectBlockEntry">
@@ -695,7 +698,7 @@ class OfferParsingTests(unittest.TestCase):
         self.assertEqual(rent_offer.monthly_cost, 1988.26)
         self.assertEqual(
             rent_offer.url,
-            "https://www.arwag.at/immobilien/rennweg-miete/",
+            "https://rent.example.test/immobilien/rennweg-miete/",
         )
         self.assertTrue(rent_offer.ignore_monthly_cost_filter)
         self.assertTrue(matches_filters(rent_offer, filters))
@@ -703,7 +706,7 @@ class OfferParsingTests(unittest.TestCase):
         self.assertEqual(rent_to_buy_offer.purchase_price, 398100)
         self.assertEqual(
             rent_to_buy_offer.url,
-            "https://www.arwag.at/immobilien/kagraner-flur-mietkauf/",
+            "https://buy.example.test/immobilien/kagraner-flur-mietkauf/",
         )
         self.assertEqual(rent_to_buy_offer.location, "1220 Wien")
         self.assertEqual(rent_to_buy_offer.rooms, 3)
@@ -718,6 +721,12 @@ class OfferParsingTests(unittest.TestCase):
             request_url = request.call_args_list[request_index].args[0]
             query = parse_qs(urlsplit(request_url).query)
             context = json.loads(query["context"][0])
+            expected_host = (
+                "rent.example.test"
+                if marketing_type == "rent"
+                else "buy.example.test"
+            )
+            self.assertEqual(urlsplit(request_url).netloc, expected_host)
             self.assertEqual(context["filter_marketingType"], marketing_type)
             self.assertEqual(context["filter_occupancy"], "residential")
             self.assertEqual(context["filter_roomCount_min"], 3)
@@ -926,6 +935,38 @@ class FilterAndNotificationTests(unittest.TestCase):
         request = captured["request"]
         self.assertEqual(request.get_header("Content-type"), "application/json")
         self.assertEqual(json.loads(request.data)["text"], "<b>Test</b>")
+
+    def test_telegram_retries_connection_reset_and_succeeds(self) -> None:
+        reset = URLError(ConnectionResetError(104, "Connection reset by peer"))
+        with (
+            patch(
+                "monitor.urlopen",
+                side_effect=[reset, BytesIO(b'{"ok":true}')],
+            ) as request,
+            patch("monitor.time.sleep") as sleep,
+        ):
+            send_telegram("<b>Test</b>", "test-token", "123")
+
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(1.0)
+
+    def test_telegram_stops_after_three_connection_attempts(self) -> None:
+        reset = URLError(ConnectionResetError(104, "Connection reset by peer"))
+        with (
+            patch("monitor.urlopen", side_effect=[reset, reset, reset]) as request,
+            patch("monitor.time.sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                r"Netzwerkfehler bei Telegram API: .*Connection reset by peer",
+            ):
+                send_telegram("<b>Test</b>", "test-token", "123")
+
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(
+            [call.args[0] for call in sleep.call_args_list],
+            [1.0, 2.0],
+        )
 
     def test_message_escapes_html_and_contains_deep_link(self) -> None:
         message = format_message(self.offer)

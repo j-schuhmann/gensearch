@@ -74,7 +74,10 @@
     {
       "id": "arwag",
       "name": "ARWAG",
-      "url": "https://www.arwag.at/immobiliensuche/#suche:eyJtYXJrZXRpbmdUeXBlIjoicmVudCIsIm9jY3VwYW5jeSI6InJlc2lkZW50aWFsIn0=",
+      "urls": {
+        "miete": "https://www.arwag.at/immobiliensuche/#suche:eyJtYXJrZXRpbmdUeXBlIjoicmVudCIsIm9jY3VwYW5jeSI6InJlc2lkZW50aWFsIn0=",
+        "mietkauf": "https://www.arwag.at/immobiliensuche/#suche:eyJtYXJrZXRpbmdUeXBlIjoicmVudFRvQnV5Iiwib2NjdXBhbmN5IjoicmVzaWRlbnRpYWwifQ=="
+      },
       "enabled": true
     }
   ]

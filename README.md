@@ -53,6 +53,7 @@ zusätzlichen Python-Pakete.
    Wohnungstyp, Wien, Zimmer, Fläche und Preis. Der monatliche Preis wird aus
    dem Nutzungsentgelt gelesen, nicht aus der zusätzlich angezeigten Kaution.
    ARWAG lädt Wohnangebote ab drei Zimmern sowohl für Miete als auch Mietkauf.
+   Für beide Angebotsarten sind eigene Such-URLs in `config.json` hinterlegt.
    Die Mietpreisgrenze wird dort bewusst nicht angewendet; Monatsmieten werden
    dennoch aus den Listenkarten übernommen. Mietkauf-Karten zeigen teils nur
    Kaufpreis und Anzahlung, daher werden dafür keine Detailseiten abgerufen.
@@ -70,7 +71,13 @@ Für einen echten lokalen Versand müssen `TELEGRAM_BOT_TOKEN` und
 Einzel-Empfänger-Konfigurationen weiterhin unterstützt. Eine Nachricht wird
 für jeden Empfänger einzeln zugestellt; erfolgreiche Zustellungen werden
 pro Empfänger gespeichert, damit ein Fehler bei einem Chat nicht bereits
-erfolgreich benachrichtigte Empfänger erneut anschreibt.
+erfolgreich benachrichtigte Empfänger erneut anschreibt. Bei einem
+Verbindungsabbruch zur Telegram API wird der Versand an denselben Empfänger
+insgesamt bis zu drei Mal mit wachsendem Abstand versucht. Auch Teilerfolge
+fehlgeschlagener Actions-Läufe werden im Cache gespeichert, damit der nächste
+automatische Lauf nur noch offene Zustellungen wiederholt. Ein Abbruch, nachdem
+Telegram die Nachricht angenommen hat, aber bevor die API-Antwort zurückkommt,
+kann dennoch zu einer doppelten Nachricht führen.
 
 ## Zeitplan und Kontingent
 

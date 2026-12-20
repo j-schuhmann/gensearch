@@ -31,13 +31,14 @@ jobs:
           restore-keys: |
             gbv-state-${{ github.ref_name }}-
       - name: Poll listings and notify
+        id: poll
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python monitor.py
       - name: Save seen-offer state
-        if: success()
+        if: always() && steps.poll.outcome != 'cancelled' && hashFiles('state.json') != ''
         uses: actions/cache/save@v4
         with:
           path: state.json
@@ -60,13 +61,14 @@ jobs:
           restore-keys: |
             gbv-state-${{ github.ref_name }}-
       - name: Send all current matching offers to all recipients
+        id: notify
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python monitor.py --force --notify-existing
       - name: Save seen-offer state
-        if: success()
+        if: always() && steps.notify.outcome != 'cancelled' && hashFiles('state.json') != ''
         uses: actions/cache/save@v4
         with:
           path: state.json

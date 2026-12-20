@@ -41,6 +41,14 @@ MAX_STATE_AGE_DAYS = 180
 MAX_STATE_ENTRIES = 10_000
 STATE_INITIALIZED_KEY = "__initialized__"
 MIN_TELEGRAM_CHAT_INTERVAL_SECONDS = 1.0
+TELEGRAM_MAX_ATTEMPTS = 3
+TELEGRAM_RETRY_BACKOFF_SECONDS = 1.0
+
+
+class TelegramConnectionError(RuntimeError):
+    pass
+
+
 OFFER_LINKS = {
     "gesiba": re.compile(r"/immobilien/wohnungen/[^/?#]+", re.IGNORECASE),
     "heimbau": re.compile(r"/wohnung/[^/?#]+", re.IGNORECASE),
@@ -833,11 +841,15 @@ def _request(
         raise RuntimeError(
             f"HTTP {exc.code} beim Abruf von {error_context or url}"
         ) from None
-    except (URLError, TimeoutError) as exc:
+    except (URLError, TimeoutError, ConnectionError) as exc:
         reason = getattr(exc, "reason", exc)
-        raise RuntimeError(
-            f"Netzwerkfehler bei {error_context or url}: {reason}"
-        ) from None
+        message = f"Netzwerkfehler bei {error_context or url}: {reason}"
+        if error_context == "Telegram API" and isinstance(
+            reason,
+            (ConnectionError, TimeoutError),
+        ):
+            raise TelegramConnectionError(message) from exc
+        raise RuntimeError(message) from None
 
 
 def fetch_source(
@@ -965,13 +977,21 @@ def _fetch_arwag(
     source: dict[str, Any],
     filters: dict[str, Any],
 ) -> list[Offer]:
-    page_url = source["url"]
+    search_urls = source.get("urls")
+    if not isinstance(search_urls, dict):
+        raise RuntimeError("ARWAG: Such-URLs für Miete und Mietkauf fehlen")
     minimum_rooms = filters.get("min_rooms")
     room_count_min = 0 if minimum_rooms is None else int(float(minimum_rooms))
     offers: list[Offer] = []
     requests_made = 0
 
-    for marketing_type in ("rent", "rentToBuy"):
+    for marketing_type, search_kind in (
+        ("rent", "miete"),
+        ("rentToBuy", "mietkauf"),
+    ):
+        page_url = search_urls.get(search_kind)
+        if not isinstance(page_url, str) or not page_url:
+            raise RuntimeError(f"ARWAG: Such-URL für {search_kind} fehlt")
         context = {
             "filter_marketingType": marketing_type,
             "filter_occupancy": "residential",
@@ -1457,12 +1477,28 @@ def send_telegram(message: str, token: str, chat_id: str) -> None:
             "disable_web_page_preview": False,
         }
     ).encode("utf-8")
-    response = _request(
-        endpoint,
-        payload,
-        error_context="Telegram API",
-        extra_headers={"Content-Type": "application/json"},
-    )
+    attempt = 1
+    while True:
+        try:
+            response = _request(
+                endpoint,
+                payload,
+                error_context="Telegram API",
+                extra_headers={"Content-Type": "application/json"},
+            )
+        except TelegramConnectionError as exc:
+            if attempt >= TELEGRAM_MAX_ATTEMPTS:
+                raise
+            delay = TELEGRAM_RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1)
+            print(
+                f"{exc}; erneuter Versuch {attempt + 1}/"
+                f"{TELEGRAM_MAX_ATTEMPTS} in {delay:g}s.",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+            attempt += 1
+        else:
+            break
     try:
         result = json.loads(response)
     except json.JSONDecodeError as exc:
