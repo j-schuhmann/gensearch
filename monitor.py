@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 from urllib.request import (
     HTTPCookieProcessor,
     Request,
@@ -36,6 +36,7 @@ USER_AGENT = (
 REQUEST_TIMEOUT_SECONDS = 5
 BWSG_REQUEST_TIMEOUT_SECONDS = 20
 MIN_REQUEST_INTERVAL_SECONDS = 1.5
+MAX_SOZIALBAU_PAGES = 2
 MAX_STATE_AGE_DAYS = 180
 MAX_STATE_ENTRIES = 10_000
 STATE_INITIALIZED_KEY = "__initialized__"
@@ -45,6 +46,10 @@ OFFER_LINKS = {
     "heimbau": re.compile(r"/wohnung/[^/?#]+", re.IGNORECASE),
     "bwsg": re.compile(r"/objekt/[^/?#]+", re.IGNORECASE),
     "wiensued": re.compile(r"/object/[^/?#]+", re.IGNORECASE),
+    "oesw": re.compile(
+        r"/immobilienangebot/projektdetail/[^?#]+|/das-lee/?$",
+        re.IGNORECASE,
+    ),
 }
 BLOCK_TAGS = {
     "address", "article", "aside", "blockquote", "br", "dd", "div", "dl",
@@ -73,6 +78,7 @@ class Offer:
     purchase_price: float | None
     offer_id: str
     searchable_text: str
+    rooms_max: float | None = None
 
 
 class _Node:
@@ -178,8 +184,30 @@ def _extract_area(text: str) -> float | None:
 
 def _extract_rooms(text: str) -> float | None:
     for pattern in (
+        r"\bZimmer\s*[:=]?\s*(\d[\d.,]*)\s*[-–]\s*\d[\d.,]*",
+        r"(\d[\d.,]*)\s*[-–]\s*\d[\d.,]*\s+Zimmer\b",
+    ):
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            rooms = _parse_number(match.group(1))
+            if rooms is not None and 0 < rooms <= 20:
+                return rooms
+    for pattern in (
         r"\bZimmer\s*[:=]?\s*(\d[\d.,]*)",
-        r"(\d[\d.,]*)\s+Zimmer\b",
+        r"(\d[\d.,]*)\s*(?:[-–]\s*)?Zimmer\b",
+    ):
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            rooms = _parse_number(match.group(1))
+            if rooms is not None and 0 < rooms <= 20:
+                return rooms
+    return None
+
+
+def _extract_rooms_max(text: str) -> float | None:
+    for pattern in (
+        r"\bZimmer\s*[:=]?\s*\d[\d.,]*\s*[-–]\s*(\d[\d.,]*)",
+        r"\d[\d.,]*\s*[-–]\s*(\d[\d.,]*)\s+Zimmer\b",
     ):
         match = re.search(pattern, text, re.IGNORECASE)
         if match:
@@ -296,7 +324,12 @@ def _extract_prices(text: str) -> tuple[float | None, float | None]:
     return amount, None
 
 
-def parse_offers(source: dict[str, Any], page_url: str, page: str) -> list[Offer]:
+def parse_offers(
+    source: dict[str, Any],
+    page_url: str,
+    page: str,
+    room_count: float | None = None,
+) -> list[Offer]:
     """Extract listing cards from a source page without executing page scripts."""
     source_id = source["id"]
     if source_id == "sozialbau":
@@ -329,10 +362,31 @@ def parse_offers(source: dict[str, Any], page_url: str, page: str) -> list[Offer
         cost, purchase_price = _extract_prices(card)
         if not _should_include(source_id, card, cost):
             continue
-        title = _title(node, card)
+        if source_id == "oesw":
+            title = _clean_text(str(node.attrs.get("data-description") or ""))
+            if not title:
+                title = _clean_text(str(node.attrs.get("data-title2") or ""))
+            if not title:
+                title = _title(node, card)
+        else:
+            title = _title(node, card)
         area = _extract_area(card)
-        rooms = _extract_rooms(card)
-        location = _extract_location(card)
+        rooms = (
+            room_count
+            if source_id == "oesw" and room_count is not None
+            else _extract_rooms(card)
+        )
+        rooms_max = (
+            None
+            if source_id == "oesw" and room_count is not None
+            else _extract_rooms_max(card)
+        )
+        if source_id == "oesw":
+            location = _extract_location(
+                str(node.attrs.get("data-title") or "")
+            ) or _extract_location(card)
+        else:
+            location = _extract_location(card)
         identity = "|".join(
             (
                 absolute_url,
@@ -340,6 +394,7 @@ def parse_offers(source: dict[str, Any], page_url: str, page: str) -> list[Offer
                 location or "",
                 str(area),
                 str(rooms),
+                str(rooms_max),
                 str(cost),
                 str(purchase_price),
             )
@@ -357,6 +412,7 @@ def parse_offers(source: dict[str, Any], page_url: str, page: str) -> list[Offer
                 purchase_price=purchase_price,
                 offer_id=offer_id,
                 searchable_text=card,
+                rooms_max=rooms_max,
             )
         )
     return offers
@@ -387,6 +443,7 @@ def _parse_sozialbau_offers(
         title = address or _title(node, card)
         area = _extract_area(card)
         rooms = _extract_rooms(card)
+        rooms_max = _extract_rooms_max(card)
         monthly_cost = _extract_cost(card)
         location = _extract_location(address or card)
         identity = "|".join(
@@ -394,6 +451,7 @@ def _parse_sozialbau_offers(
                 address.casefold(),
                 str(area),
                 str(rooms),
+                str(rooms_max),
                 str(monthly_cost),
             )
         )
@@ -410,6 +468,7 @@ def _parse_sozialbau_offers(
                 purchase_price=None,
                 offer_id=offer_id,
                 searchable_text=card,
+                rooms_max=rooms_max,
             )
         )
     return offers
@@ -444,7 +503,11 @@ def matches_filters(offer: Offer, filters: dict[str, Any]) -> bool:
     numeric_filters = (
         ("min_area_m2", offer.area_m2, lambda actual, limit: actual >= limit),
         ("max_area_m2", offer.area_m2, lambda actual, limit: actual <= limit),
-        ("min_rooms", offer.rooms, lambda actual, limit: actual >= limit),
+        (
+            "min_rooms",
+            offer.rooms_max if offer.rooms_max is not None else offer.rooms,
+            lambda actual, limit: actual >= limit,
+        ),
         ("max_rooms", offer.rooms, lambda actual, limit: actual <= limit),
         (
             "max_monthly_cost",
@@ -459,7 +522,9 @@ def matches_filters(offer: Offer, filters: dict[str, Any]) -> bool:
     )
     for key, actual, compare in numeric_filters:
         limit = filters.get(key)
-        if limit is not None and (actual is None or not compare(actual, float(limit))):
+        if limit is None or (key == "max_monthly_cost" and actual is None):
+            continue
+        if actual is None or not compare(actual, float(limit)):
             return False
 
     searchable = f"{offer.title} {offer.searchable_text}".casefold()
@@ -484,7 +549,10 @@ def format_message(offer: Offer) -> str:
         area = f"{offer.area_m2:g}".replace(".", ",")
         details.append(f"<b>Fläche:</b> {area} m²")
     if offer.rooms is not None:
-        details.append(f"<b>Zimmer:</b> {offer.rooms:g}")
+        room_text = f"{offer.rooms:g}"
+        if offer.rooms_max is not None and offer.rooms_max > offer.rooms:
+            room_text += f"–{offer.rooms_max:g}"
+        details.append(f"<b>Zimmer:</b> {room_text}")
     if offer.monthly_cost is not None:
         german_cost = f"{offer.monthly_cost:,.2f}".replace(",", "\0")
         german_cost = german_cost.replace(".", ",").replace("\0", ".")
@@ -558,6 +626,8 @@ def _request(
 def fetch_source(source: dict[str, Any]) -> list[Offer]:
     if source["id"] == "sozialbau":
         return _fetch_sozialbau(source)
+    if source["id"] == "oesw":
+        return _fetch_oesw(source)
     timeout_seconds = (
         BWSG_REQUEST_TIMEOUT_SECONDS
         if source["id"] == "bwsg"
@@ -566,6 +636,39 @@ def fetch_source(source: dict[str, Any]) -> list[Offer]:
     page = _request(source["url"], timeout_seconds=timeout_seconds)
     text = page.decode("utf-8", errors="replace")
     return parse_offers(source, source["url"], text)
+
+
+def _fetch_oesw(source: dict[str, Any]) -> list[Offer]:
+    page_url = urlsplit(source["url"])
+    base_parameters = [
+        (key, value)
+        for key, value in parse_qsl(page_url.query, keep_blank_values=True)
+        if key != "rooms"
+    ]
+    offers: list[Offer] = []
+    seen_offer_ids: set[str] = set()
+    for index, room_count in enumerate((3, 4)):
+        if index:
+            time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
+        request_url = urlunsplit(
+            page_url._replace(
+                query=urlencode(base_parameters + [("rooms", str(room_count))]),
+                fragment="",
+            )
+        )
+        page = _request(request_url).decode("utf-8", errors="replace")
+        if "keine passenden immobilien gefunden" in page.casefold():
+            continue
+        for offer in parse_offers(
+            source,
+            request_url,
+            page,
+            room_count=float(room_count),
+        ):
+            if offer.offer_id not in seen_offer_ids:
+                offers.append(offer)
+                seen_offer_ids.add(offer.offer_id)
+    return offers
 
 
 def _fetch_sozialbau(source: dict[str, Any]) -> list[Offer]:
@@ -657,18 +760,21 @@ def _fetch_sozialbau(source: dict[str, Any]) -> list[Offer]:
     page, view_state = request_update(component_id, "menuform", view_state)
     offers: list[Offer] = []
     seen_pages: set[str] = set()
-    while True:
+    for page_index in range(MAX_SOZIALBAU_PAGES):
         fingerprint = hashlib.sha256(page.encode("utf-8")).hexdigest()
         if fingerprint in seen_pages:
             raise RuntimeError("SOZIALBAU: Pagination wiederholt eine Ergebnisseite")
         seen_pages.add(fingerprint)
         offers.extend(parse_offers(source, page_url, page))
 
+        if page_index + 1 == MAX_SOZIALBAU_PAGES:
+            return offers
         next_action = _sozialbau_next_page_action(page)
         if next_action is None:
             return offers
         time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
         page, view_state = request_update(next_action, "f1", view_state)
+    return offers
 
 
 def send_telegram(message: str, token: str, chat_id: str) -> None:

@@ -1,10 +1,10 @@
 {
   "filters": {
     "locations": ["Wien"],
-    "max_monthly_cost": null,
+    "max_monthly_cost": 1500,
     "min_area_m2": null,
     "max_area_m2": null,
-    "min_rooms": null,
+    "min_rooms": 3,
     "max_rooms": null,
     "include_keywords": [],
     "exclude_keywords": []
@@ -20,7 +20,7 @@
     {
       "id": "gesiba",
       "name": "GESIBA",
-      "url": "https://www.gesiba.at/immobilien/wohnungen?filter%5Bverfuegbar%5D=sofort",
+      "url": "https://www.gesiba.at/immobilien/wohnungen?filter%5Bverfuegbar%5D=sofort&filter%5Bflaechemin%5D=60&filter%5Bzimmermin%5D=3",
       "enabled": true
     },
     {
@@ -32,13 +32,19 @@
     {
       "id": "bwsg",
       "name": "BWSG",
-      "url": "https://www.bwsg.at/immobilien/immobilie-suchen/?_vermarktungsart=miete",
+      "url": "https://www.bwsg.at/immobilien/immobilie-suchen/?_vermarktungsart=miete&_objektart=wohnung&_zimmer=3%2C&_wohnflaeche=60%2C&_ort=wien",
       "enabled": true
     },
     {
       "id": "wiensued",
       "name": "Wien-Süd",
-      "url": "https://www.wiensued.at/wohnen/?dev=&city=Wien&search=&space-from=&space-to=&room-from=&room-to=&rent=1&state%5B%5D=sofort#search-results",
+      "url": "https://www.wiensued.at/wohnen/?dev=&city=Wien&search=&space-from=&space-to=&room-from=3&room-to=&rent=1&state%5B%5D=sofort#search-results",
+      "enabled": true
+    },
+    {
+      "id": "oesw",
+      "name": "ÖSW",
+      "url": "https://www.oesw.at/immobilienangebot/sofort-wohnen.html?objectType=1&financingType=2&size=80m2+-+100m2",
       "enabled": true
     }
   ]

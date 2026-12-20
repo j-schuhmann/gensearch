@@ -24,6 +24,50 @@ from monitor import (
 
 
 class OfferParsingTests(unittest.TestCase):
+    def test_sozialbau_reads_at_most_two_result_pages(self) -> None:
+        source = {
+            "id": "sozialbau",
+            "name": "SOZIALBAU AG",
+            "url": "https://angebote.sozialbau.at/sobitvX/htmlprospect/home.xhtml",
+        }
+        initial_page = """
+        <form id="menuform">
+          <input name="javax.faces.ViewState" value="state-0">
+          <a onclick='PrimeFaces.ab({s:"menu-action"})'>Sofort verf\u00fcgbar</a>
+        </form>
+        """.encode("utf-8")
+        ajax_page = b"""
+        <partial-response><changes>
+          <update id="f1:ajax-main"><![CDATA[first results page]]></update>
+          <update id="javax.faces.ViewState"><![CDATA[state-1]]></update>
+        </changes></partial-response>
+        """
+        second_ajax_page = b"""
+        <partial-response><changes>
+          <update id="f1:ajax-main"><![CDATA[second results page]]></update>
+          <update id="javax.faces.ViewState"><![CDATA[state-2]]></update>
+        </changes></partial-response>
+        """
+
+        with (
+            patch(
+                "monitor._request",
+                side_effect=[initial_page, ajax_page, second_ajax_page],
+            ) as request,
+            patch(
+                "monitor._sozialbau_next_page_action",
+                return_value="next-page",
+            ) as next_page,
+            patch("monitor.parse_offers", return_value=[]) as parse_page,
+            patch("monitor.time.sleep"),
+        ):
+            offers = fetch_source(source)
+
+        self.assertEqual(offers, [])
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(parse_page.call_count, 2)
+        next_page.assert_called_once()
+
     def test_extracts_public_sozialbau_cards_without_an_offer_permalink(self) -> None:
         source = {"id": "sozialbau", "name": "SOZIALBAU AG"}
         page = """
@@ -108,6 +152,29 @@ class OfferParsingTests(unittest.TestCase):
 
         self.assertEqual(offers[0].title, "2292 Engelhartstetten Bachgasse 27")
 
+    def test_wiensued_room_range_passes_minimum_and_is_reported_as_range(self) -> None:
+        source = {"id": "wiensued", "name": "Wien-Süd"}
+        page = """
+        <article>
+          <a href="/object/1100-wien/">
+            1100 Wien Musterstraße 1 Status Sofort verfügbar
+            Fläche in m² 80 Zimmer 2 - 4
+          </a>
+        </article>
+        """
+
+        offers = parse_offers(source, "https://www.wiensued.at/list/", page)
+        filters = json.loads(
+            (Path(__file__).resolve().parents[1] / "config.json").read_text(
+                encoding="utf-8"
+            )
+        )["filters"]
+
+        self.assertEqual(offers[0].rooms, 2)
+        self.assertEqual(offers[0].rooms_max, 4)
+        self.assertTrue(matches_filters(offers[0], filters))
+        self.assertIn("Zimmer:</b> 2–4", format_message(offers[0]))
+
     def test_gesiba_card_does_not_borrow_details_from_adjacent_offer(self) -> None:
         source = {"id": "gesiba", "name": "GESIBA"}
         page = """
@@ -145,10 +212,10 @@ class OfferParsingTests(unittest.TestCase):
         self.assertEqual(offers[1].rooms, 3)
         self.assertEqual(offers[1].location, "3500 Krems")
 
-    def test_bwsg_miete_results_match_vienna_filter(self) -> None:
+    def test_bwsg_mietangebote_respect_monthly_cost_filter(self) -> None:
         source = {"id": "bwsg", "name": "BWSG"}
         page = """
-        <a href="/objekt/1100-wien/">1100 Wien 1.527,00 €</a>
+        <a href="/objekt/1100-wien/">3 Zimmer 1100 Wien 1.427,00 €</a>
         <a href="/objekt/mietkauf-praterstern/">
           *Mietkauf* 3-Zimmer Gartenwohnung beim Praterstern
           1020 Wien 1.653,60 €
@@ -166,7 +233,9 @@ class OfferParsingTests(unittest.TestCase):
         )["filters"]
 
         self.assertEqual([offer.location for offer in offers], ["1100 Wien", "1020 Wien"])
-        self.assertTrue(all(matches_filters(offer, filters) for offer in offers))
+        self.assertEqual([offer.rooms for offer in offers], [3, 3])
+        self.assertTrue(matches_filters(offers[0], filters))
+        self.assertFalse(matches_filters(offers[1], filters))
 
     def test_bwsg_fetch_uses_extended_request_timeout(self) -> None:
         source = {
@@ -180,6 +249,79 @@ class OfferParsingTests(unittest.TestCase):
             self.assertEqual(fetch_source(source), [])
 
         request.assert_called_once_with(source["url"], timeout_seconds=20)
+
+    def test_oesw_fetches_three_and_four_room_results(self) -> None:
+        source = {
+            "id": "oesw",
+            "name": "ÖSW",
+            "url": (
+                "https://www.oesw.at/immobilienangebot/sofort-wohnen.html"
+                "?objectType=1&financingType=2&size=80m2+-+100m2"
+            ),
+        }
+        two_room_page = """
+        <ul id="og-grid"><li>
+          <a href="/immobilienangebot/projektdetail/mhimmo/anzeigen/Wohnhaus/1100-wien-a.html"
+             data-title="1100 Wien" data-title2="Gasse 1"
+             data-description="Zwei-Zimmer-Projekt">
+            <article>1 sofort verfügbar 1100 Wien Gasse 1</article>
+          </a>
+        </li></ul>
+        """
+        three_room_page = """
+        <ul id="og-grid"><li>
+          <a href="https://www.oesw.at/das-lee"
+             data-title="1220 Wien" data-title2="Am Rain 5"
+             data-description="Das Lee">
+            <article>73 sofort verfügbar 1220 Alles Am Rain 5</article>
+          </a>
+        </li></ul>
+        """
+
+        with (
+            patch(
+                "monitor._request",
+                side_effect=[
+                    two_room_page.encode("utf-8"),
+                    three_room_page.encode("utf-8"),
+                ],
+            ) as request,
+            patch("monitor.time.sleep"),
+        ):
+            offers = fetch_source(source)
+
+        self.assertEqual([offer.rooms for offer in offers], [3, 4])
+        self.assertEqual(
+            [offer.title for offer in offers],
+            ["Zwei-Zimmer-Projekt", "Das Lee"],
+        )
+        self.assertEqual([offer.location for offer in offers], ["1100 Wien", "1220 Wien"])
+        filters = json.loads(
+            (Path(__file__).resolve().parents[1] / "config.json").read_text(
+                encoding="utf-8"
+            )
+        )["filters"]
+        self.assertTrue(all(matches_filters(offer, filters) for offer in offers))
+        self.assertIn("rooms=3", request.call_args_list[0].args[0])
+        self.assertIn("rooms=4", request.call_args_list[1].args[0])
+
+    def test_oesw_empty_room_query_ignores_recommendations(self) -> None:
+        source = {
+            "id": "oesw",
+            "name": "ÖSW",
+            "url": "https://www.oesw.at/immobilienangebot/sofort-wohnen.html",
+        }
+        empty_page = """
+        Es wurden keine passenden Immobilien gefunden!
+        <a href="/immobilienangebot/projektdetail/recommendation.html"
+           data-title="1100 Wien">Empfehlung</a>
+        """
+
+        with (
+            patch("monitor._request", return_value=empty_page.encode("utf-8")),
+            patch("monitor.time.sleep"),
+        ):
+            self.assertEqual(fetch_source(source), [])
 
     def test_extracts_multiword_place_names(self) -> None:
         source = {"id": "wiensued", "name": "Wien-Süd"}
@@ -226,6 +368,19 @@ class FilterAndNotificationTests(unittest.TestCase):
                 self.offer,
                 {"min_area_m2": 55, "max_monthly_cost": 1000},
             )
+        )
+
+    def test_monthly_cost_cap_keeps_unknown_and_rejects_over_budget(self) -> None:
+        filters = {"max_monthly_cost": 1500}
+
+        self.assertTrue(
+            matches_filters(replace(self.offer, monthly_cost=None), filters)
+        )
+        self.assertTrue(
+            matches_filters(replace(self.offer, monthly_cost=1500), filters)
+        )
+        self.assertFalse(
+            matches_filters(replace(self.offer, monthly_cost=1500.01), filters)
         )
 
     def test_location_filter_uses_parsed_location_not_other_card_text(self) -> None:

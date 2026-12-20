@@ -1,9 +1,9 @@
 # Österreichischer GBV-Angebotsmonitor
 
 Ein Python-Monitor fragt öffentliche Angebotslisten von SOZIALBAU, GESIBA,
-Heimbau, BWSG und Wien-Süd ab, wendet Filter aus `config.json` an und sendet
-neu gefundene Treffer als Telegram-Direktnachricht mit Link zum Inserat. Er
-benötigt keine zusätzlichen Python-Pakete.
+Heimbau, BWSG, Wien-Süd und ÖSW ab, wendet Filter aus `config.json` an und
+sendet neu gefundene Treffer als Telegram-Direktnachricht mit Link zum Inserat.
+Er benötigt keine zusätzlichen Python-Pakete.
 
 ## Einrichtung
 
@@ -27,7 +27,13 @@ benötigt keine zusätzlichen Python-Pakete.
    `min_rooms`, `max_rooms`, `include_keywords` und `exclude_keywords`.
    `locations` wird nur mit dem extrahierten Angebotsort abgeglichen; Angebote
    ohne erkannten Ort werden bei gesetztem Ortsfilter ausgeschlossen.
-   Für BWSG wird die native Vermarktungsart „Miete“ abgefragt.
+   Die Zimmer-Untergrenze ist 3. BWSG, GESIBA und Wien-Süd filtern dies bereits
+   über ihre Such-URLs; Heimbau und SOZIALBAU werden nach den ausgelesenen
+   Zimmerangaben gefiltert.
+   Das maximale Monatsentgelt beträgt für alle Anbieter 1.500 €; Angebote
+   ohne angegebenes Monatsentgelt bleiben dabei berücksichtigt.
+   ÖSW wird mit den konfigurierten Filtern für Wohnung, Miete und 80–100 m²
+   abgefragt; 3- und 4-Zimmer-Ergebnisse werden getrennt geladen.
    Die Angebotszahl im Actions-Protokoll zeigt nur Treffer nach diesen Filtern.
 
 Lokal kann die Auswertung ohne Telegram-Versand und ohne Statusänderung geprüft
@@ -67,9 +73,13 @@ gemeldet. Benachrichtigungen beginnen mit Angeboten, die danach neu erscheinen.
 ## Quellenhinweise
 
 SOZIALBAUs öffentliche Liste „Sofort verfügbar“ wird ohne Anmeldung über den
-Seitenaufruf und dessen öffentliche AJAX-Navigation abgerufen. Die Seite stellt
-keinen stabilen Einzel-Link pro Wohnung bereit; die Telegram-Nachricht verlinkt
-deshalb auf die Angebotsliste und nennt Adresse und Objektdaten. Zwischen
-SOZIALBAU-Aufrufen sowie zwischen den übrigen Anbietern liegen mindestens
-1,5 Sekunden. Bei Änderungen am HTML-Markup müssen die Parser in `monitor.py`
-angepasst werden.
+Seitenaufruf und dessen öffentliche AJAX-Navigation abgerufen. Dabei werden
+höchstens zwei Ergebnisseiten gelesen; weitere Ergebnisseiten bleiben
+unberücksichtigt. Die Seite stellt keinen stabilen Einzel-Link pro Wohnung
+bereit; die Telegram-Nachricht verlinkt deshalb auf die Angebotsliste und nennt
+Adresse und Objektdaten. Zwischen SOZIALBAU-Aufrufen sowie zwischen den übrigen
+Anbietern liegen mindestens 1,5 Sekunden. ÖSW erlaubt pro Abruf nur eine
+Zimmeranzahl; der Monitor fragt deshalb 3 und 4 Zimmer einzeln ab. Bei Quellen
+mit Zimmer-Spannen wird die Spanne angezeigt und ein Treffer gewertet, wenn sie
+die Zimmer-Untergrenze erfüllt. Bei Änderungen am HTML-Markup müssen die Parser
+in `monitor.py` angepasst werden.
