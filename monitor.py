@@ -530,6 +530,17 @@ def _request(
         with response_context as response:
             return response.read()
     except HTTPError as exc:
+        if error_context == "Telegram API":
+            try:
+                error_payload = json.loads(exc.read().decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                error_payload = None
+            if isinstance(error_payload, dict):
+                description = error_payload.get("description")
+                if isinstance(description, str) and description:
+                    raise RuntimeError(
+                        f"HTTP {exc.code} bei Telegram API: {description}"
+                    ) from None
         raise RuntimeError(
             f"HTTP {exc.code} beim Abruf von {error_context or url}"
         ) from None

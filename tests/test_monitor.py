@@ -1,12 +1,15 @@
 import unittest
 from datetime import datetime, timezone
 import json
+from io import BytesIO
 from pathlib import Path
 import tempfile
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 from monitor import (
     Offer,
+    _request,
     format_message,
     is_operating_time,
     matches_filters,
@@ -191,6 +194,25 @@ class FilterAndNotificationTests(unittest.TestCase):
             ("123", "456", "789"),
         )
         self.assertEqual(parse_telegram_chat_ids(None, "123"), ("123",))
+
+    def test_telegram_http_error_includes_safe_api_description(self) -> None:
+        error = HTTPError(
+            "https://api.telegram.org/botsecret/sendMessage",
+            400,
+            "Bad Request",
+            None,
+            BytesIO(b'{"ok":false,"description":"Bad Request: chat not found"}'),
+        )
+        with patch("monitor.urlopen", side_effect=error):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                r"HTTP 400 bei Telegram API: Bad Request: chat not found",
+            ):
+                _request(
+                    "https://api.telegram.org/botsecret/sendMessage",
+                    b"{}",
+                    error_context="Telegram API",
+                )
 
     def test_message_escapes_html_and_contains_deep_link(self) -> None:
         message = format_message(self.offer)
