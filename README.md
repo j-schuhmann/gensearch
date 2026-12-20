@@ -16,8 +16,11 @@ benötigt keine zusätzlichen Python-Pakete.
    - `TELEGRAM_CHAT_IDS` — Chat-IDs durch Kommas oder Leerzeichen getrennt,
      zum Beispiel `123456789,987654321`
 4. Unter **Actions** den Workflow aktivieren. Ein manueller Start über
-   **Run workflow** läuft auch außerhalb des Zeitfensters; nur der automatische
-   Cron-Lauf ist auf Werktage und das Wiener Zeitfenster begrenzt.
+   **Run workflow** startet den separaten Test-Job auch außerhalb des
+   Zeitfensters. Er sendet **alle aktuell passenden Angebote erneut an alle
+   Empfänger**, auch wenn sie schon bekannt sind. Das kann viele Nachrichten
+   erzeugen; nur zum Testen manuell ausführen. Der automatische Cron-Job läuft
+   weiterhin nur werktags im Wiener Zeitfenster und sendet nur neue Angebote.
 5. Filter in `config.json` setzen und committen. `null` bzw. leere Listen
    bedeuten keine Einschränkung. Unterstützt werden `locations`,
    `max_monthly_cost`, `max_purchase_price`, `min_area_m2`, `max_area_m2`,

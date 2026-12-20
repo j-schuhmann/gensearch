@@ -309,6 +309,51 @@ class FilterAndNotificationTests(unittest.TestCase):
                 ["123", "456"],
             )
 
+    def test_notify_existing_resends_known_offers_to_every_recipient(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state_path = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {},
+                        "sources": [
+                            {"id": "heimbau", "name": "Heimbau", "url": "https://example.test"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            old_timestamp = datetime.now(timezone.utc).isoformat()
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "__initialized__": old_timestamp,
+                        self.offer.offer_id: old_timestamp,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(
+                    "os.environ",
+                    {
+                        "TELEGRAM_BOT_TOKEN": "test-token",
+                        "TELEGRAM_CHAT_IDS": "123,456",
+                    },
+                ),
+                patch("monitor.is_operating_time", return_value=False),
+                patch("monitor.fetch_source", return_value=[self.offer]),
+                patch("monitor.send_telegram") as send_telegram,
+            ):
+                run(config, state_path, force=True, notify_existing=True)
+
+            self.assertEqual(
+                [call.args[2] for call in send_telegram.call_args_list],
+                ["123", "456"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

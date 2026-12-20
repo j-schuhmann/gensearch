@@ -757,6 +757,7 @@ def run(
     state_path: Path,
     dry_run: bool = False,
     force: bool = False,
+    notify_existing: bool = False,
 ) -> int:
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -799,9 +800,9 @@ def run(
         last_request = time.monotonic()
         print(f"{source['name']}: {len(offers)} Angebote gefunden")
         for offer in offers:
-            if offer.offer_id in state:
+            if offer.offer_id in state and not notify_existing:
                 continue
-            if initial_run and not dry_run:
+            if initial_run and not dry_run and not notify_existing:
                 print(f"Basiserfassung (keine Erstbenachrichtigung): {offer.title}")
             elif matches_filters(offer, filters):
                 message = format_message(offer)
@@ -814,7 +815,7 @@ def run(
                         )
                     for chat_id in chat_ids:
                         delivery_key = _delivery_state_key(offer.offer_id, chat_id)
-                        if delivery_key in state:
+                        if delivery_key in state and not notify_existing:
                             continue
                         previous_send = last_telegram_send.get(chat_id)
                         if previous_send is not None:
@@ -858,9 +859,20 @@ def main() -> int:
         action="store_true",
         help="Zeitfensterprüfung überspringen (für manuelle Workflow-Starts)",
     )
+    argument_parser.add_argument(
+        "--notify-existing",
+        action="store_true",
+        help="Auch bereits bekannte, passende Angebote erneut an alle Empfänger senden",
+    )
     args = argument_parser.parse_args()
     try:
-        return run(args.config, args.state, args.dry_run, args.force)
+        return run(
+            args.config,
+            args.state,
+            args.dry_run,
+            args.force,
+            args.notify_existing,
+        )
     except (RuntimeError, ValueError, KeyError) as exc:
         print(f"Fehler: {exc}", file=sys.stderr)
         return 1
