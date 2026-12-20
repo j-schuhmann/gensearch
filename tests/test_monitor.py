@@ -240,6 +240,34 @@ class FilterAndNotificationTests(unittest.TestCase):
             send_telegram.assert_not_called()
             self.assertIn("__initialized__", json.loads(state.read_text(encoding="utf-8")))
 
+    def test_force_runs_outside_operating_window(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {},
+                        "sources": [
+                            {"id": "heimbau", "name": "Heimbau", "url": "https://example.test"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(
+                    "os.environ",
+                    {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "123"},
+                ),
+                patch("monitor.is_operating_time", return_value=False),
+                patch("monitor.fetch_source", return_value=[]) as fetch_source,
+            ):
+                run(config, state, force=True)
+
+            fetch_source.assert_called_once()
+
     def test_notifies_every_recipient(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

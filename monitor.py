@@ -752,7 +752,12 @@ def is_operating_time(now: datetime | None = None) -> bool:
     return local_now.weekday() < 5 and 6 <= local_now.hour <= 20
 
 
-def run(config_path: Path, state_path: Path, dry_run: bool = False) -> int:
+def run(
+    config_path: Path,
+    state_path: Path,
+    dry_run: bool = False,
+    force: bool = False,
+) -> int:
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -760,7 +765,7 @@ def run(config_path: Path, state_path: Path, dry_run: bool = False) -> int:
     if not isinstance(config, dict) or not isinstance(config.get("sources"), list):
         raise RuntimeError("Die Konfiguration muss eine Liste 'sources' enthalten")
 
-    if not dry_run and not is_operating_time():
+    if not dry_run and not force and not is_operating_time():
         print("Außerhalb des Wiener Zeitfensters (Mo-Fr, 06:00-20:59); kein Abruf.")
         return 0
 
@@ -848,9 +853,14 @@ def main() -> int:
     argument_parser.add_argument(
         "--dry-run", action="store_true", help="Angebote anzeigen, nicht senden/speichern"
     )
+    argument_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Zeitfensterprüfung überspringen (für manuelle Workflow-Starts)",
+    )
     args = argument_parser.parse_args()
     try:
-        return run(args.config, args.state, args.dry_run)
+        return run(args.config, args.state, args.dry_run, args.force)
     except (RuntimeError, ValueError, KeyError) as exc:
         print(f"Fehler: {exc}", file=sys.stderr)
         return 1

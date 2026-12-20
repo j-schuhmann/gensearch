@@ -15,7 +15,9 @@ benötigt keine zusätzlichen Python-Pakete.
    - `TELEGRAM_BOT_TOKEN`
    - `TELEGRAM_CHAT_IDS` — Chat-IDs durch Kommas oder Leerzeichen getrennt,
      zum Beispiel `123456789,987654321`
-4. Unter **Actions** den Workflow aktivieren.
+4. Unter **Actions** den Workflow aktivieren. Ein manueller Start über
+   **Run workflow** läuft auch außerhalb des Zeitfensters; nur der automatische
+   Cron-Lauf ist auf Werktage und das Wiener Zeitfenster begrenzt.
 5. Filter in `config.json` setzen und committen. `null` bzw. leere Listen
    bedeuten keine Einschränkung. Unterstützt werden `locations`,
    `max_monthly_cost`, `max_purchase_price`, `min_area_m2`, `max_area_m2`,
