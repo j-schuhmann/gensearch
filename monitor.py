@@ -34,6 +34,7 @@ USER_AGENT = (
     "+https://github.com/) Python-urllib"
 )
 REQUEST_TIMEOUT_SECONDS = 5
+BWSG_REQUEST_TIMEOUT_SECONDS = 20
 MIN_REQUEST_INTERVAL_SECONDS = 1.5
 MAX_STATE_AGE_DAYS = 180
 MAX_STATE_ENTRIES = 10_000
@@ -432,8 +433,10 @@ def _sozialbau_next_page_action(page: str) -> str | None:
 def matches_filters(offer: Offer, filters: dict[str, Any]) -> bool:
     locations = filters.get("locations", [])
     if locations and not any(
-        str(location).casefold()
-        in f"{offer.location or ''} {offer.searchable_text}".casefold()
+        re.search(
+            rf"(?<!\w){re.escape(str(location).casefold())}(?!\w)",
+            (offer.location or "").casefold(),
+        )
         for location in locations
     ):
         return False
@@ -508,6 +511,7 @@ def _request(
     error_context: str | None = None,
     opener: Any | None = None,
     extra_headers: dict[str, str] | None = None,
+    timeout_seconds: int = REQUEST_TIMEOUT_SECONDS,
 ) -> bytes:
     headers = {
         "User-Agent": USER_AGENT,
@@ -523,9 +527,9 @@ def _request(
     )
     try:
         response_context = (
-            opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS)
+            opener.open(request, timeout=timeout_seconds)
             if opener is not None
-            else urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS)
+            else urlopen(request, timeout=timeout_seconds)
         )
         with response_context as response:
             return response.read()
@@ -554,7 +558,12 @@ def _request(
 def fetch_source(source: dict[str, Any]) -> list[Offer]:
     if source["id"] == "sozialbau":
         return _fetch_sozialbau(source)
-    page = _request(source["url"])
+    timeout_seconds = (
+        BWSG_REQUEST_TIMEOUT_SECONDS
+        if source["id"] == "bwsg"
+        else REQUEST_TIMEOUT_SECONDS
+    )
+    page = _request(source["url"], timeout_seconds=timeout_seconds)
     text = page.decode("utf-8", errors="replace")
     return parse_offers(source, source["url"], text)
 
@@ -814,13 +823,22 @@ def run(
             time.sleep(wait)
         offers = fetch_source(source)
         last_request = time.monotonic()
-        print(f"{source['name']}: {len(offers)} Angebote gefunden")
-        for offer in offers:
+        filter_results = [
+            (offer, matches_filters(offer, filters))
+            for offer in offers
+        ]
+        matching_count = sum(1 for _, matches in filter_results if matches)
+        print(f"{source['name']}: {matching_count} passende Angebote gefunden")
+        for offer, matches in filter_results:
             if offer.offer_id in state and not notify_existing:
                 continue
             if initial_run and not dry_run and not notify_existing:
-                print(f"Basiserfassung (keine Erstbenachrichtigung): {offer.title}")
-            elif matches_filters(offer, filters):
+                if matches:
+                    print(
+                        f"Basiserfassung (keine Erstbenachrichtigung): "
+                        f"{offer.title}"
+                    )
+            elif matches:
                 message = format_message(offer)
                 if dry_run:
                     print(f"[Vorschau]\n{message}\n")

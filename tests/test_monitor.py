@@ -1,15 +1,18 @@
-import unittest
-from datetime import datetime, timezone
 import json
-from io import BytesIO
-from pathlib import Path
 import tempfile
+import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
+from pathlib import Path
 from urllib.error import HTTPError
 from unittest.mock import patch
 
 from monitor import (
     Offer,
     _request,
+    fetch_source,
     format_message,
     is_operating_time,
     matches_filters,
@@ -142,6 +145,42 @@ class OfferParsingTests(unittest.TestCase):
         self.assertEqual(offers[1].rooms, 3)
         self.assertEqual(offers[1].location, "3500 Krems")
 
+    def test_bwsg_miete_results_match_vienna_filter(self) -> None:
+        source = {"id": "bwsg", "name": "BWSG"}
+        page = """
+        <a href="/objekt/1100-wien/">1100 Wien 1.527,00 €</a>
+        <a href="/objekt/mietkauf-praterstern/">
+          *Mietkauf* 3-Zimmer Gartenwohnung beim Praterstern
+          1020 Wien 1.653,60 €
+        </a>
+        """
+        offers = parse_offers(
+            source,
+            "https://www.bwsg.at/immobilien/immobilie-suchen/",
+            page,
+        )
+        filters = json.loads(
+            (Path(__file__).resolve().parents[1] / "config.json").read_text(
+                encoding="utf-8"
+            )
+        )["filters"]
+
+        self.assertEqual([offer.location for offer in offers], ["1100 Wien", "1020 Wien"])
+        self.assertTrue(all(matches_filters(offer, filters) for offer in offers))
+
+    def test_bwsg_fetch_uses_extended_request_timeout(self) -> None:
+        source = {
+            "id": "bwsg",
+            "name": "BWSG",
+            "url": "https://www.bwsg.at/immobilien/immobilie-suchen/"
+            "?_vermarktungsart=miete",
+        }
+
+        with patch("monitor._request", return_value=b"") as request:
+            self.assertEqual(fetch_source(source), [])
+
+        request.assert_called_once_with(source["url"], timeout_seconds=20)
+
     def test_extracts_multiword_place_names(self) -> None:
         source = {"id": "wiensued", "name": "Wien-Süd"}
         page = """
@@ -188,6 +227,67 @@ class FilterAndNotificationTests(unittest.TestCase):
                 {"min_area_m2": 55, "max_monthly_cost": 1000},
             )
         )
+
+    def test_location_filter_uses_parsed_location_not_other_card_text(self) -> None:
+        filters = {"locations": ["Wien"]}
+        kapfenberg = replace(
+            self.offer,
+            location="8605 KAPFENBERG",
+            searchable_text="8605 KAPFENBERG; additional text mentions Wien",
+        )
+        unknown_location = replace(
+            self.offer,
+            location=None,
+            searchable_text="Wien",
+        )
+        wiener_neustadt = replace(
+            self.offer,
+            location="2700 Wiener Neustadt",
+        )
+
+        self.assertFalse(matches_filters(kapfenberg, filters))
+        self.assertFalse(matches_filters(unknown_location, filters))
+        self.assertFalse(matches_filters(wiener_neustadt, filters))
+        self.assertTrue(matches_filters(self.offer, filters))
+
+    def test_run_reports_and_lists_only_offers_matching_filters(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {"locations": ["Wien"]},
+                        "sources": [
+                            {
+                                "id": "heimbau",
+                                "name": "Heimbau",
+                                "url": "https://example.test",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_of_area = replace(
+                self.offer,
+                title="Kapfenberg listing",
+                location="8605 Kapfenberg",
+                searchable_text="8605 Kapfenberg",
+                offer_id="kapfenberg",
+            )
+            output = StringIO()
+            with (
+                patch("monitor.fetch_source", return_value=[self.offer, out_of_area]),
+                redirect_stdout(output),
+            ):
+                run(config, state, dry_run=True)
+
+            result = output.getvalue()
+            self.assertIn("Heimbau: 1 passende Angebote gefunden", result)
+            self.assertIn("Wohnung &lt;neu&gt;", result)
+            self.assertNotIn("Kapfenberg", result)
 
     def test_chat_id_list_is_deduplicated_and_keeps_legacy_single_id(self) -> None:
         self.assertEqual(

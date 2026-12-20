@@ -1,6 +1,6 @@
 {
   "filters": {
-    "locations": [],
+    "locations": ["Wien"],
     "max_monthly_cost": null,
     "min_area_m2": null,
     "max_area_m2": null,
@@ -20,7 +20,7 @@
     {
       "id": "gesiba",
       "name": "GESIBA",
-      "url": "https://www.gesiba.at/immobilien/wohnungen",
+      "url": "https://www.gesiba.at/immobilien/wohnungen?filter%5Bverfuegbar%5D=sofort",
       "enabled": true
     },
     {
@@ -32,13 +32,13 @@
     {
       "id": "bwsg",
       "name": "BWSG",
-      "url": "https://www.bwsg.at/immobilien/immobilie-suchen/",
+      "url": "https://www.bwsg.at/immobilien/immobilie-suchen/?_vermarktungsart=miete",
       "enabled": true
     },
     {
       "id": "wiensued",
       "name": "Wien-Süd",
-      "url": "https://www.wiensued.at/wohnen/sofort-verfuegbar/",
+      "url": "https://www.wiensued.at/wohnen/?dev=&city=Wien&search=&space-from=&space-to=&room-from=&room-to=&rent=1&state%5B%5D=sofort#search-results",
       "enabled": true
     }
   ]

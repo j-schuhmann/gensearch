@@ -25,6 +25,10 @@ benötigt keine zusätzlichen Python-Pakete.
    bedeuten keine Einschränkung. Unterstützt werden `locations`,
    `max_monthly_cost`, `max_purchase_price`, `min_area_m2`, `max_area_m2`,
    `min_rooms`, `max_rooms`, `include_keywords` und `exclude_keywords`.
+   `locations` wird nur mit dem extrahierten Angebotsort abgeglichen; Angebote
+   ohne erkannten Ort werden bei gesetztem Ortsfilter ausgeschlossen.
+   Für BWSG wird die native Vermarktungsart „Miete“ abgefragt.
+   Die Angebotszahl im Actions-Protokoll zeigt nur Treffer nach diesen Filtern.
 
 Lokal kann die Auswertung ohne Telegram-Versand und ohne Statusänderung geprüft
 werden:
