@@ -1,18 +1,20 @@
 # Österreichischer GBV-Angebotsmonitor
 
-Ein Python-Monitor fragt öffentliche Angebotslisten von GESIBA, Heimbau, BWSG
-und Wien-Süd ab, wendet Filter aus `config.json` an und sendet neu gefundene
-Treffer als Telegram-Direktnachricht mit Link zum Inserat. Er benötigt keine
-zusätzlichen Python-Pakete.
+Ein Python-Monitor fragt öffentliche Angebotslisten von SOZIALBAU, GESIBA,
+Heimbau, BWSG und Wien-Süd ab, wendet Filter aus `config.json` an und sendet
+neu gefundene Treffer als Telegram-Direktnachricht mit Link zum Inserat. Er
+benötigt keine zusätzlichen Python-Pakete.
 
 ## Einrichtung
 
 1. Das Repository auf GitHub **privat** anlegen und die Dateien hochladen.
-2. Mit dem Bot in Telegram einmal `/start` senden und die Chat-ID ermitteln.
+2. Jede empfangende Person muss dem Bot einmal `/start` senden. Ermittle die
+   Chat-ID jeder Person.
 3. Unter **Settings → Secrets and variables → Actions** diese Repository-Secrets
    anlegen:
    - `TELEGRAM_BOT_TOKEN`
-   - `TELEGRAM_CHAT_ID`
+   - `TELEGRAM_CHAT_IDS` — Chat-IDs durch Kommas oder Leerzeichen getrennt,
+     zum Beispiel `123456789,987654321`
 4. Unter **Actions** den Workflow aktivieren.
 5. Filter in `config.json` setzen und committen. `null` bzw. leere Listen
    bedeuten keine Einschränkung. Unterstützt werden `locations`,
@@ -26,9 +28,12 @@ werden:
 python monitor.py --dry-run
 ```
 
-Für einen echten lokalen Versand müssen dieselben beiden Umgebungsvariablen
-gesetzt sein. Eine Nachricht wird erst nach erfolgreichem Telegram-Versand als
-gesendet gespeichert.
+Für einen echten lokalen Versand müssen `TELEGRAM_BOT_TOKEN` und
+`TELEGRAM_CHAT_IDS` gesetzt sein. `TELEGRAM_CHAT_ID` wird für bestehende
+Einzel-Empfänger-Konfigurationen weiterhin unterstützt. Eine Nachricht wird
+für jeden Empfänger einzeln zugestellt; erfolgreiche Zustellungen werden
+pro Empfänger gespeichert, damit ein Fehler bei einem Chat nicht bereits
+erfolgreich benachrichtigte Empfänger erneut anschreibt.
 
 ## Zeitplan und Kontingent
 
@@ -52,9 +57,10 @@ gemeldet. Benachrichtigungen beginnen mit Angeboten, die danach neu erscheinen.
 
 ## Quellenhinweise
 
-Die SOZIALBAU-Angebotsplattform zeigt ohne Anmeldung keine Angebote. Sie ist
-deshalb in `config.json` deaktiviert; der Monitor versucht nicht, Registrierung
-oder Login zu umgehen. Die anderen Seiten werden mit einem identifizierenden
-User-Agent und mindestens 1,5 Sekunden Abstand zwischen den Abrufen angefragt.
-Bei Änderungen am HTML-Markup müssen die Parser in `monitor.py` angepasst
-werden.
+SOZIALBAUs öffentliche Liste „Sofort verfügbar“ wird ohne Anmeldung über den
+Seitenaufruf und dessen öffentliche AJAX-Navigation abgerufen. Die Seite stellt
+keinen stabilen Einzel-Link pro Wohnung bereit; die Telegram-Nachricht verlinkt
+deshalb auf die Angebotsliste und nennt Adresse und Objektdaten. Zwischen
+SOZIALBAU-Aufrufen sowie zwischen den übrigen Anbietern liegen mindestens
+1,5 Sekunden. Bei Änderungen am HTML-Markup müssen die Parser in `monitor.py`
+angepasst werden.

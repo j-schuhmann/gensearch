@@ -14,8 +14,8 @@
       "id": "sozialbau",
       "name": "SOZIALBAU AG",
       "url": "https://angebote.sozialbau.at/sobitvX/htmlprospect/home.xhtml",
-      "enabled": false,
-      "note": "Die Angebotsplattform verlangt Registrierung/Anmeldung; kein anonymer Abruf."
+      "enabled": true,
+      "note": "Öffentliche Liste „Sofort verfügbar“; wird ohne Anmeldung geladen."
     },
     {
       "id": "gesiba",

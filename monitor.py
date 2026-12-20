@@ -14,12 +14,19 @@ from pathlib import Path
 import re
 import sys
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlparse
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode, urljoin, urlparse
+from urllib.request import (
+    HTTPCookieProcessor,
+    Request,
+    build_opener,
+    urlopen,
+)
 
 
 USER_AGENT = (
@@ -31,6 +38,7 @@ MIN_REQUEST_INTERVAL_SECONDS = 1.5
 MAX_STATE_AGE_DAYS = 180
 MAX_STATE_ENTRIES = 10_000
 STATE_INITIALIZED_KEY = "__initialized__"
+MIN_TELEGRAM_CHAT_INTERVAL_SECONDS = 1.0
 OFFER_LINKS = {
     "gesiba": re.compile(r"/immobilien/wohnungen/[^/?#]+", re.IGNORECASE),
     "heimbau": re.compile(r"/wohnung/[^/?#]+", re.IGNORECASE),
@@ -159,6 +167,7 @@ def _first_number(patterns: tuple[str, ...], text: str) -> float | None:
 def _extract_area(text: str) -> float | None:
     return _first_number(
         (
+            r"(\d[\d.,]*)\s*m\s*(?:²|2)(?!\w)",
             r"(\d[\d.,]*)\s*(?:m²|m2|qm)(?!\w)",
             r"(?:m²|m2|qm)\s*(\d[\d.,]*)",
         ),
@@ -180,10 +189,14 @@ def _extract_rooms(text: str) -> float | None:
 
 
 def _extract_cost(text: str) -> float | None:
+    amount = (
+        r"(?:\d{1,3}(?:[.\s]\d{3})+(?:,\d{1,2})?"
+        r"|\d+(?:[.,]\d{1,2})?)"
+    )
     return _first_number(
         (
-            r"€\s*(\d[\d., ]*)",
-            r"(\d[\d., ]*)\s*€",
+            rf"€\s*({amount})(?![\d.,])",
+            rf"({amount})\s*€",
         ),
         text,
     )
@@ -285,6 +298,9 @@ def _extract_prices(text: str) -> tuple[float | None, float | None]:
 def parse_offers(source: dict[str, Any], page_url: str, page: str) -> list[Offer]:
     """Extract listing cards from a source page without executing page scripts."""
     source_id = source["id"]
+    if source_id == "sozialbau":
+        return _parse_sozialbau_offers(source, page_url, page)
+
     link_pattern = OFFER_LINKS.get(source_id)
     if link_pattern is None:
         raise ValueError(f"Unbekannter Parser für Quelle {source_id!r}")
@@ -343,6 +359,74 @@ def parse_offers(source: dict[str, Any], page_url: str, page: str) -> list[Offer
             )
         )
     return offers
+
+
+def _parse_sozialbau_offers(
+    source: dict[str, Any], page_url: str, page: str
+) -> list[Offer]:
+    parser = _DocumentParser()
+    parser.feed(page)
+    offers: list[Offer] = []
+    for node in parser.root.descendants():
+        classes = str(node.attrs.get("class") or "").split()
+        if node.tag != "a" or "stretched-link" not in classes:
+            continue
+        card = _clean_text(node.text())
+        if "zimmer" not in card.casefold() or "finanzierungsbeitrag" not in card.casefold():
+            continue
+
+        address = next(
+            (
+                _clean_text(child.text())
+                for child in node.descendants()
+                if "flat-address" in str(child.attrs.get("class") or "").split()
+            ),
+            "",
+        )
+        title = address or _title(node, card)
+        area = _extract_area(card)
+        rooms = _extract_rooms(card)
+        monthly_cost = _extract_cost(card)
+        location = _extract_location(address or card)
+        identity = "|".join(
+            (
+                address.casefold(),
+                str(area),
+                str(rooms),
+                str(monthly_cost),
+            )
+        )
+        offer_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        offers.append(
+            Offer(
+                source=source["name"],
+                title=title,
+                url=page_url,
+                location=location,
+                area_m2=area,
+                rooms=rooms,
+                monthly_cost=monthly_cost,
+                purchase_price=None,
+                offer_id=offer_id,
+                searchable_text=card,
+            )
+        )
+    return offers
+
+
+def _sozialbau_next_page_action(page: str) -> str | None:
+    parser = _DocumentParser()
+    parser.feed(page)
+    for node in parser.root.descendants():
+        if node.tag != "button" or node.attrs.get("title") != "Vor":
+            continue
+        if "disabled" in node.attrs:
+            return None
+        match = re.search(r'\bs\s*:\s*"([^"]+)"', node.attrs.get("onclick") or "")
+        if match:
+            return match.group(1)
+        raise RuntimeError("SOZIALBAU: Seitenwechsel-Aktion nicht lesbar")
+    return None
 
 
 def matches_filters(offer: Offer, filters: dict[str, Any]) -> bool:
@@ -406,24 +490,44 @@ def format_message(offer: Offer) -> str:
         german_price = f"{offer.purchase_price:,.2f}".replace(",", "\0")
         german_price = german_price.replace(".", ",").replace("\0", ".")
         details.append(f"<b>Kaufpreis:</b> € {german_price}")
-    details.append(f'<a href="{html.escape(offer.url, quote=True)}">Zum Angebot</a>')
+    link_label = (
+        "SOZIALBAU-Angebotsliste öffnen"
+        if offer.source == "SOZIALBAU AG"
+        else "Zum Angebot"
+    )
+    details.append(
+        f'<a href="{html.escape(offer.url, quote=True)}">'
+        f"{html.escape(link_label)}</a>"
+    )
     return "\n".join(details)
 
 
 def _request(
-    url: str, data: bytes | None = None, error_context: str | None = None
+    url: str,
+    data: bytes | None = None,
+    error_context: str | None = None,
+    opener: Any | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> bytes:
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/json;q=0.9,*/*;q=0.8",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
     request = Request(
         url,
         data=data,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/json;q=0.9,*/*;q=0.8",
-        },
+        headers=headers,
         method="POST" if data is not None else "GET",
     )
     try:
-        with urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        response_context = (
+            opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS)
+            if opener is not None
+            else urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS)
+        )
+        with response_context as response:
             return response.read()
     except HTTPError as exc:
         raise RuntimeError(
@@ -437,9 +541,114 @@ def _request(
 
 
 def fetch_source(source: dict[str, Any]) -> list[Offer]:
+    if source["id"] == "sozialbau":
+        return _fetch_sozialbau(source)
     page = _request(source["url"])
     text = page.decode("utf-8", errors="replace")
     return parse_offers(source, source["url"], text)
+
+
+def _fetch_sozialbau(source: dict[str, Any]) -> list[Offer]:
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    page_url = source["url"]
+    initial_page = _request(page_url, opener=opener).decode("utf-8", errors="replace")
+    parser = _DocumentParser()
+    parser.feed(initial_page)
+
+    menu_form = next(
+        (
+            node
+            for node in parser.root.descendants()
+            if node.tag == "form" and node.attrs.get("id") == "menuform"
+        ),
+        None,
+    )
+    if menu_form is None:
+        raise RuntimeError("SOZIALBAU: Navigationsformular nicht gefunden")
+    view_state = next(
+        (
+            node.attrs.get("value")
+            for node in menu_form.descendants()
+            if node.tag == "input"
+            and node.attrs.get("name") == "javax.faces.ViewState"
+        ),
+        None,
+    )
+    if not view_state:
+        raise RuntimeError("SOZIALBAU: JSF-ViewState nicht gefunden")
+
+    menu_action = next(
+        (
+            node.attrs.get("onclick")
+            for node in parser.root.descendants()
+            if node.tag == "a"
+            and _clean_text(node.text()).casefold() == "sofort verfügbar"
+        ),
+        None,
+    )
+    component_match = re.search(r'\bs\s*:\s*"([^"]+)"', menu_action or "")
+    if not component_match:
+        raise RuntimeError("SOZIALBAU: Menüaktion „Sofort verfügbar“ nicht gefunden")
+    component_id = component_match.group(1)
+
+    def request_update(action: str, form_name: str, state: str) -> tuple[str, str]:
+        payload = urlencode(
+            {
+                "javax.faces.partial.ajax": "true",
+                "javax.faces.source": action,
+                "javax.faces.partial.execute": action,
+                "javax.faces.partial.render": "f1:ajax-main",
+                form_name: form_name,
+                action: action,
+                "javax.faces.ViewState": state,
+            }
+        ).encode("utf-8")
+        response = _request(
+            page_url,
+            data=payload,
+            error_context="SOZIALBAU Angebotsliste",
+            opener=opener,
+            extra_headers={
+                "Faces-Request": "partial/ajax",
+                "X-Requested-With": "XMLHttpRequest",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "Referer": page_url,
+            },
+        ).decode("utf-8", errors="replace")
+        try:
+            partial_response = ET.fromstring(response)
+        except ET.ParseError as exc:
+            raise RuntimeError("SOZIALBAU: Ungültige AJAX-Antwort") from exc
+        update = partial_response.find(".//update[@id='f1:ajax-main']")
+        new_state = next(
+            (
+                node.text
+                for node in partial_response.findall(".//update")
+                if "ViewState" in str(node.attrib.get("id", ""))
+                and node.text
+            ),
+            None,
+        )
+        if update is None or not update.text or not new_state:
+            raise RuntimeError("SOZIALBAU: Angebotsliste oder ViewState fehlt")
+        return update.text, new_state
+
+    time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
+    page, view_state = request_update(component_id, "menuform", view_state)
+    offers: list[Offer] = []
+    seen_pages: set[str] = set()
+    while True:
+        fingerprint = hashlib.sha256(page.encode("utf-8")).hexdigest()
+        if fingerprint in seen_pages:
+            raise RuntimeError("SOZIALBAU: Pagination wiederholt eine Ergebnisseite")
+        seen_pages.add(fingerprint)
+        offers.extend(parse_offers(source, page_url, page))
+
+        next_action = _sozialbau_next_page_action(page)
+        if next_action is None:
+            return offers
+        time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
+        page, view_state = request_update(next_action, "f1", view_state)
 
 
 def send_telegram(message: str, token: str, chat_id: str) -> None:
@@ -461,6 +670,26 @@ def send_telegram(message: str, token: str, chat_id: str) -> None:
         raise RuntimeError(
             f"Telegram lehnte die Nachricht ab: {result.get('description', 'unbekannter Fehler')}"
         )
+
+
+def parse_telegram_chat_ids(
+    chat_ids_value: str | None, legacy_chat_id: str | None = None
+) -> tuple[str, ...]:
+    raw_value = chat_ids_value or legacy_chat_id or ""
+    return tuple(
+        dict.fromkeys(
+            chat_id
+            for chat_id in re.split(r"[\s,;]+", raw_value.strip())
+            if chat_id
+        )
+    )
+
+
+def _delivery_state_key(offer_id: str, chat_id: str) -> str:
+    fingerprint = hashlib.sha256(
+        f"{offer_id}\0{chat_id}".encode("utf-8")
+    ).hexdigest()
+    return f"delivery-{fingerprint}"
 
 
 def _load_state(path: Path) -> dict[str, str]:
@@ -542,13 +771,18 @@ def run(config_path: Path, state_path: Path, dry_run: bool = False) -> int:
         raise RuntimeError("'filters' muss ein JSON-Objekt sein")
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
-    if not dry_run and (not token or not chat_id):
+    chat_ids = parse_telegram_chat_ids(
+        os.environ.get("TELEGRAM_CHAT_IDS"),
+        os.environ.get("TELEGRAM_CHAT_ID"),
+    )
+    if not dry_run and (not token or not chat_ids):
         raise RuntimeError(
-            "TELEGRAM_BOT_TOKEN und TELEGRAM_CHAT_ID müssen als Umgebungsvariablen gesetzt sein"
+            "TELEGRAM_BOT_TOKEN und TELEGRAM_CHAT_IDS müssen gesetzt sein "
+            "(TELEGRAM_CHAT_ID wird als Einzel-Empfänger weiterhin unterstützt)"
         )
 
     last_request = 0.0
+    last_telegram_send: dict[str, float] = {}
     for source in config["sources"]:
         if not source.get("enabled", True):
             print(f"Übersprungen: {source['name']} — {source.get('note', 'deaktiviert')}")
@@ -569,12 +803,28 @@ def run(config_path: Path, state_path: Path, dry_run: bool = False) -> int:
                 if dry_run:
                     print(f"[Vorschau]\n{message}\n")
                 else:
-                    if token is None or chat_id is None:
+                    if token is None:
                         raise RuntimeError(
-                            "TELEGRAM_BOT_TOKEN und TELEGRAM_CHAT_ID müssen gesetzt sein"
+                            "TELEGRAM_BOT_TOKEN muss gesetzt sein"
                         )
-                    send_telegram(message, token, chat_id)
-                    print(f"Benachrichtigt: {offer.title}")
+                    for chat_id in chat_ids:
+                        delivery_key = _delivery_state_key(offer.offer_id, chat_id)
+                        if delivery_key in state:
+                            continue
+                        previous_send = last_telegram_send.get(chat_id)
+                        if previous_send is not None:
+                            wait = MIN_TELEGRAM_CHAT_INTERVAL_SECONDS - (
+                                time.monotonic() - previous_send
+                            )
+                            if wait > 0:
+                                time.sleep(wait)
+                        send_telegram(message, token, chat_id)
+                        last_telegram_send[chat_id] = time.monotonic()
+                        state[delivery_key] = datetime.now(timezone.utc).isoformat()
+                        _save_state(state_path, state)
+                    print(
+                        f"Benachrichtigt an {len(chat_ids)} Empfänger: {offer.title}"
+                    )
             state[offer.offer_id] = datetime.now(timezone.utc).isoformat()
             if not dry_run:
                 _save_state(state_path, state)

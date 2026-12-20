@@ -11,11 +11,44 @@ from monitor import (
     is_operating_time,
     matches_filters,
     parse_offers,
+    parse_telegram_chat_ids,
     run,
 )
 
 
 class OfferParsingTests(unittest.TestCase):
+    def test_extracts_public_sozialbau_cards_without_an_offer_permalink(self) -> None:
+        source = {"id": "sozialbau", "name": "SOZIALBAU AG"}
+        page = """
+        <div class="card">
+          <a id="f1:j_idt148:0:j_idt155" href="#" class="stretched-link">
+            <h4>45 m<sup>2</sup> | 2 Zimmer € 465,18</h4>
+            <span class="flat-address">
+              <strong>1100 WIEN, Inzersdorfer Straße 60/2/70</strong>
+            </span>
+            <div>Finanzierungsbeitrag: € 13.410,00</div>
+          </a>
+        </div>
+        """
+
+        offers = parse_offers(
+            source,
+            "https://angebote.sozialbau.at/sobitvX/htmlprospect/home.xhtml",
+            page,
+        )
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].title, "1100 WIEN, Inzersdorfer Straße 60/2/70")
+        self.assertEqual(offers[0].location, "1100 WIEN")
+        self.assertEqual(offers[0].area_m2, 45)
+        self.assertEqual(offers[0].rooms, 2)
+        self.assertEqual(offers[0].monthly_cost, 465.18)
+        self.assertEqual(
+            offers[0].url,
+            "https://angebote.sozialbau.at/sobitvX/htmlprospect/home.xhtml",
+        )
+        self.assertIn("SOZIALBAU-Angebotsliste öffnen", format_message(offers[0]))
+
     def test_extracts_heimbau_offer_and_german_number_formats(self) -> None:
         source = {"id": "heimbau", "name": "Heimbau"}
         page = """
@@ -152,6 +185,13 @@ class FilterAndNotificationTests(unittest.TestCase):
             )
         )
 
+    def test_chat_id_list_is_deduplicated_and_keeps_legacy_single_id(self) -> None:
+        self.assertEqual(
+            parse_telegram_chat_ids("123, 456\n123;789"),
+            ("123", "456", "789"),
+        )
+        self.assertEqual(parse_telegram_chat_ids(None, "123"), ("123",))
+
     def test_message_escapes_html_and_contains_deep_link(self) -> None:
         message = format_message(self.offer)
 
@@ -199,6 +239,47 @@ class FilterAndNotificationTests(unittest.TestCase):
 
             send_telegram.assert_not_called()
             self.assertIn("__initialized__", json.loads(state.read_text(encoding="utf-8")))
+
+    def test_notifies_every_recipient(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {},
+                        "sources": [
+                            {"id": "heimbau", "name": "Heimbau", "url": "https://example.test"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state.write_text(
+                json.dumps(
+                    {"__initialized__": datetime.now(timezone.utc).isoformat()}
+                ),
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(
+                    "os.environ",
+                    {
+                        "TELEGRAM_BOT_TOKEN": "test-token",
+                        "TELEGRAM_CHAT_IDS": "123,456",
+                    },
+                ),
+                patch("monitor.is_operating_time", return_value=True),
+                patch("monitor.fetch_source", return_value=[self.offer]),
+                patch("monitor.send_telegram") as send_telegram,
+            ):
+                run(config, state)
+
+            self.assertEqual(
+                [call.args[2] for call in send_telegram.call_args_list],
+                ["123", "456"],
+            )
 
 
 if __name__ == "__main__":
