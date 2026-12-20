@@ -1,9 +1,10 @@
 # Österreichischer GBV-Angebotsmonitor
 
 Ein Python-Monitor fragt öffentliche Angebotslisten von SOZIALBAU, GESIBA,
-Heimbau, BWSG, Wien-Süd und ÖSW ab, wendet Filter aus `config.json` an und
-sendet neu gefundene Treffer als Telegram-Direktnachricht mit Link zum Inserat.
-Er benötigt keine zusätzlichen Python-Pakete.
+Heimbau, BWSG, Wien-Süd, ÖSW, ÖVW, wohnen.at, Siedlungsunion, FRIEDEN und
+ARWAG ab, wendet Filter aus `config.json` an und sendet neu gefundene Treffer
+als Telegram-Direktnachricht mit Link zum Inserat. Er benötigt keine
+zusätzlichen Python-Pakete.
 
 ## Einrichtung
 
@@ -21,6 +22,9 @@ Er benötigt keine zusätzlichen Python-Pakete.
    Empfänger**, auch wenn sie schon bekannt sind. Das kann viele Nachrichten
    erzeugen; nur zum Testen manuell ausführen. Der automatische Cron-Job läuft
    weiterhin nur werktags im Wiener Zeitfenster und sendet nur neue Angebote.
+   Pushes und Pull Requests starten zusätzlich einen CI-Job mit Unit- und
+   Konfigurationstests; dieser Job fragt keine Anbieter ab und benötigt keine
+   Telegram-Secrets.
 5. Filter in `config.json` setzen und committen. `null` bzw. leere Listen
    bedeuten keine Einschränkung. Unterstützt werden `locations`,
    `max_monthly_cost`, `max_purchase_price`, `min_area_m2`, `max_area_m2`,
@@ -30,10 +34,28 @@ Er benötigt keine zusätzlichen Python-Pakete.
    Die Zimmer-Untergrenze ist 3. BWSG, GESIBA und Wien-Süd filtern dies bereits
    über ihre Such-URLs; Heimbau und SOZIALBAU werden nach den ausgelesenen
    Zimmerangaben gefiltert.
-   Das maximale Monatsentgelt beträgt für alle Anbieter 1.500 €; Angebote
-   ohne angegebenes Monatsentgelt bleiben dabei berücksichtigt.
+   Das maximale Monatsentgelt beträgt für alle Anbieter außer ARWAG 1.500 €;
+   Angebote ohne angegebenes Monatsentgelt bleiben dabei berücksichtigt.
    ÖSW wird mit den konfigurierten Filtern für Wohnung, Miete und 80–100 m²
    abgefragt; 3- und 4-Zimmer-Ergebnisse werden getrennt geladen.
+   ÖVW verwendet seinen Suchfilter für Wohnungen, Miete, Sofortbezug,
+   Zimmeranzahl, Fläche und Monatsentgelt; der gemeinsame Ortsfilter prüft
+   anschließend den erkannten Angebotsort.
+   wohnen.at wird auf fertige Mietwohnungen begrenzt. Projektseiten werden
+   nach dem ersten Lauf nur bei neuen Projekten oder geänderter Wohnungsanzahl
+   gelesen; beim ersten Lauf wird der aktuelle Stand als Ausgangsbestand
+   gespeichert. Verfügbare Einheiten werden einzeln nach den gemeinsamen
+   Filtern geprüft.
+   Siedlungsunion wird über die Liste „Sofort Wohnen“ abgefragt. Die
+   Monatsentgelte werden aus dem Euro-Symbol im Inserat gelesen; ausdrücklich
+   als Eigentum ausgewiesene Kaufangebote werden ausgeschlossen.
+   FRIEDEN nutzt die Suchparameter der konfigurierten URL für Mietform,
+   Wohnungstyp, Wien, Zimmer, Fläche und Preis. Der monatliche Preis wird aus
+   dem Nutzungsentgelt gelesen, nicht aus der zusätzlich angezeigten Kaution.
+   ARWAG lädt Wohnangebote ab drei Zimmern sowohl für Miete als auch Mietkauf.
+   Die Mietpreisgrenze wird dort bewusst nicht angewendet; Monatsmieten werden
+   dennoch aus den Listenkarten übernommen. Mietkauf-Karten zeigen teils nur
+   Kaufpreis und Anzahlung, daher werden dafür keine Detailseiten abgerufen.
    Die Angebotszahl im Actions-Protokoll zeigt nur Treffer nach diesen Filtern.
 
 Lokal kann die Auswertung ohne Telegram-Versand und ohne Statusänderung geprüft

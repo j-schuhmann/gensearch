@@ -46,6 +46,36 @@
       "name": "ÖSW",
       "url": "https://www.oesw.at/immobilienangebot/sofort-wohnen.html?objectType=1&financingType=2&size=80m2+-+100m2",
       "enabled": true
+    },
+    {
+      "id": "oevw",
+      "name": "ÖVW",
+      "url": "https://www.oevw.at/suche",
+      "enabled": true
+    },
+    {
+      "id": "wohnenat",
+      "name": "wohnen.at",
+      "url": "https://www.wohnen.at/immobilienangebot/genossenschaftswohnung/filter/v1-mt:rent-oc:residential-ps:finished/",
+      "enabled": true
+    },
+    {
+      "id": "siedlungsunion",
+      "name": "Siedlungsunion",
+      "url": "https://www.siedlungsunion.at/wohnen/sofort",
+      "enabled": true
+    },
+    {
+      "id": "frieden",
+      "name": "FRIEDEN",
+      "url": "https://www.frieden.at/immobiliensuche?pt=mietemitgesetzlicherkaufoption&pt=mieteohnekaufoption&ty=Flat&st=Wien&nr=3-_&ar=61-_&pd=_-1532",
+      "enabled": true
+    },
+    {
+      "id": "arwag",
+      "name": "ARWAG",
+      "url": "https://www.arwag.at/immobiliensuche/#suche:eyJtYXJrZXRpbmdUeXBlIjoicmVudCIsIm9jY3VwYW5jeSI6InJlc2lkZW50aWFsIn0=",
+      "enabled": true
     }
   ]
 }

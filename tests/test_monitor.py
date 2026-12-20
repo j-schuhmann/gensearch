@@ -6,12 +6,15 @@ from datetime import datetime, timezone
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from urllib.error import HTTPError
 from unittest.mock import patch
 
 from monitor import (
     Offer,
     _request,
+    _fetch_changed_wohnenat_units,
+    _fetch_wohnenat_units,
     fetch_source,
     format_message,
     is_operating_time,
@@ -260,6 +263,7 @@ class OfferParsingTests(unittest.TestCase):
             ),
         }
         two_room_page = """
+        <div>Größe 80m2 - 100m2 50m2 - 60m2</div>
         <ul id="og-grid"><li>
           <a href="/immobilienangebot/projektdetail/mhimmo/anzeigen/Wohnhaus/1100-wien-a.html"
              data-title="1100 Wien" data-title2="Gasse 1"
@@ -269,6 +273,7 @@ class OfferParsingTests(unittest.TestCase):
         </li></ul>
         """
         three_room_page = """
+        <div>Größe 80m2 - 100m2 50m2 - 60m2</div>
         <ul id="og-grid"><li>
           <a href="https://www.oesw.at/das-lee"
              data-title="1220 Wien" data-title2="Am Rain 5"
@@ -296,6 +301,7 @@ class OfferParsingTests(unittest.TestCase):
             ["Zwei-Zimmer-Projekt", "Das Lee"],
         )
         self.assertEqual([offer.location for offer in offers], ["1100 Wien", "1220 Wien"])
+        self.assertEqual([offer.area_m2 for offer in offers], [None, None])
         filters = json.loads(
             (Path(__file__).resolve().parents[1] / "config.json").read_text(
                 encoding="utf-8"
@@ -322,6 +328,443 @@ class OfferParsingTests(unittest.TestCase):
             patch("monitor.time.sleep"),
         ):
             self.assertEqual(fetch_source(source), [])
+
+    def test_oevw_posts_filters_and_parses_matching_apartment(self) -> None:
+        source = {
+            "id": "oevw",
+            "name": "ÖVW",
+            "url": "https://www.oevw.at/suche",
+        }
+        results = """
+        1;<section class="thumbsection">
+          <ul class="thumblist"><li><div class="thumb">
+            <div>Wohnung – Miete – 1210 Wien Rautenkranzgasse 39-41/2/3</div>
+            <div>70 m²</div>
+            <div>€ 1.314,65</div>
+            <div>3 Zimmer 2. Obergeschoss</div>
+            <a href="/suche/6180-rautenkranzgasse-39-41-2-3">Zum Objekt</a>
+          </div></li></ul>
+        </section>
+        """
+        filters = {
+            "locations": ["Wien"],
+            "min_rooms": 3,
+            "max_rooms": None,
+            "max_monthly_cost": 1500,
+            "min_area_m2": None,
+            "max_area_m2": None,
+        }
+
+        with (
+            patch(
+                "monitor._request",
+                side_effect=[
+                    b'<script>var csrfToken = "test-token";</script>',
+                    results.encode("utf-8"),
+                ],
+            ) as request,
+            patch("monitor.time.sleep"),
+        ):
+            offers = fetch_source(source, filters)
+
+        self.assertEqual(len(offers), 1)
+        offer = offers[0]
+        self.assertEqual(offer.title, "Rautenkranzgasse 39-41/2/3")
+        self.assertEqual(offer.location, "1210 Wien")
+        self.assertEqual(offer.area_m2, 70)
+        self.assertEqual(offer.rooms, 3)
+        self.assertEqual(offer.monthly_cost, 1314.65)
+        self.assertTrue(matches_filters(offer, filters))
+        posted_filters = json.loads(request.call_args_list[1].kwargs["data"])
+        self.assertEqual(posted_filters["unittypes"], "apartment")
+        self.assertEqual(posted_filters["legalform"], "rent")
+        self.assertEqual(posted_filters["rooms"], ["3", "more"])
+        self.assertEqual(posted_filters["price_to"], "1500")
+        self.assertEqual(posted_filters["available_immediately"], "1")
+        self.assertEqual(
+            request.call_args_list[1].kwargs["extra_headers"]["X-CSRF-Token"],
+            "test-token",
+        )
+
+    def test_wohnenat_parses_project_count_and_filters_available_units(self) -> None:
+        source = {
+            "id": "wohnenat",
+            "name": "wohnen.at",
+            "url": (
+                "https://www.wohnen.at/immobilienangebot/"
+                "genossenschaftswohnung/filter/v1-mt:rent-oc:residential-ps:finished/"
+            ),
+        }
+        project_page = """
+        <article>
+          <a class="app-SearchResultBlock-Result"
+             href="/immobilienangebot/genossenschaftswohnung/dueckegasse-1220-wien/">
+            <h3>
+              <span>1220 Wien · Kleine möblierte Apartments</span>
+              <span>Dückegasse 11 - DG - Wohnheim</span>
+            </h3>
+            <div>Miete 3 Wohnungen Bezugsfertig</div>
+          </a>
+        </article>
+        """
+
+        with patch("monitor._request", return_value=project_page.encode("utf-8")):
+            projects = fetch_source(source)
+
+        self.assertEqual(len(projects), 1)
+        project = projects[0]
+        self.assertEqual(project.title, "Dückegasse 11 - DG - Wohnheim")
+        self.assertEqual(project.location, "1220 Wien")
+        self.assertEqual(project.project_units, 3)
+
+        detail_page = """
+        <table>
+          <tr>
+            <th>Stiege/Top</th><th>Geschoß</th><th>Zimmer</th>
+            <th>Fläche</th><th>Freifläche</th><th>Miete</th><th>Details</th>
+          </tr>
+          <tr><td>Dückegasse 11 - DG - Wohnheim</td></tr>
+          <tr>
+            <td>DG 2</td><td>DG</td><td>2 Zimmer</td><td>47,15 m²</td>
+            <td>-</td><td>€ 1.139,28</td><td><a href="/unit/2">Zum Objekt</a></td>
+          </tr>
+          <tr>
+            <td>DG 24</td><td>DG</td><td>1 Zimmer</td><td>35,08 m²</td>
+            <td>-</td><td>€ 921,04</td><td><a href="/unit/24">Zum Objekt</a></td>
+          </tr>
+          <tr>
+            <td>DG 50</td><td>DG</td><td>1 Zimmer</td><td>31,74 m²</td>
+            <td>-</td><td>€ 778,33</td><td><a href="/unit/50">Zum Objekt</a></td>
+          </tr>
+        </table>
+        """
+        with patch("monitor._request", return_value=detail_page.encode("utf-8")):
+            units = _fetch_wohnenat_units(project)
+
+        self.assertEqual(len(units), 3)
+        self.assertEqual([unit.rooms for unit in units], [2, 1, 1])
+        self.assertEqual([unit.monthly_cost for unit in units], [1139.28, 921.04, 778.33])
+        self.assertTrue(all(unit.url == project.url for unit in units))
+        filters = {"locations": ["Wien"], "min_rooms": 3, "max_monthly_cost": 1500}
+        self.assertFalse(any(matches_filters(unit, filters) for unit in units))
+
+    def test_siedlungsunion_parses_rent_and_filters_rooms_and_monthly_cost(self) -> None:
+        source = {"id": "siedlungsunion", "name": "Siedlungsunion"}
+
+        def card(slug: str, title: str, rooms: int, area: str, price: str) -> str:
+            return f"""
+            <div class="uk-grid settlers-estate">
+              <div class="uk-width-2-3">
+                <div class="settlers-wohnen-title uk-grid uk-width-1-1">
+                  <div class="uk-width-7-10">
+                    <div class="uk-width-1-1 uk-text-bold">
+                      <a href="/wohnen/sofort/{slug}">{title}</a>
+                    </div>
+                  </div>
+                </div>
+                <div class="uk-grid uk-width-1-1">
+                  <div class="uk-width-1-3 settlers-wohnen-properities">
+                    <div class="uk-grid uk-text-center">
+                      <div><div class="uk-text-bold">{rooms} Zimmer</div></div>
+                      <div><div class="uk-text-bold">{area} m<sup>2</sup></div></div>
+                      <div><div class="uk-text-bold">
+                        {price} <i class="uk-icon-euro"></i>
+                      </div></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            """
+
+        page = "".join(
+            (
+                card(
+                    "1210-wien-katsushikastrasse",
+                    "1210 Wien Katsushikastraße 1/1/EG/32 3-Zimmer-Wohnung",
+                    3,
+                    "89.19",
+                    "826.20",
+                ),
+                card(
+                    "22-esslinger-kaufoption",
+                    "22., Esslinger Hauptstraße 66 2-Zimmer-Neubauwohnung mit Kaufoption",
+                    2,
+                    "62.96",
+                    "815.12",
+                ),
+                card(
+                    "22-eigentum-wulzendorfstrasse",
+                    "22., Eigentum Wulzendorfstraße 32 Top 19",
+                    3,
+                    "99.75",
+                    "461116.00",
+                ),
+                card(
+                    "1100-wien-over-budget",
+                    "1100 Wien Musterstraße 1 3-Zimmer-Wohnung",
+                    3,
+                    "75.00",
+                    "1650.00",
+                ),
+            )
+        )
+
+        offers = parse_offers(
+            source,
+            "https://www.siedlungsunion.at/wohnen/sofort",
+            page,
+        )
+        filters = {"locations": ["Wien"], "min_rooms": 3, "max_monthly_cost": 1500}
+        matching = [offer for offer in offers if matches_filters(offer, filters)]
+
+        self.assertEqual(len(offers), 3)
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(matching[0].location, "1210 Wien")
+        self.assertEqual(matching[0].rooms, 3)
+        self.assertEqual(matching[0].area_m2, 89.19)
+        self.assertEqual(matching[0].monthly_cost, 826.20)
+        self.assertIsNone(matching[0].purchase_price)
+        esslinger = next(offer for offer in offers if "esslinger" in offer.url)
+        self.assertEqual(esslinger.location, "1220 Wien")
+        self.assertEqual(esslinger.monthly_cost, 815.12)
+
+    def test_frieden_parses_rent_results_and_deep_links(self) -> None:
+        source = {"id": "frieden", "name": "FRIEDEN"}
+        page_url = (
+            "https://www.frieden.at/immobiliensuche"
+            "?pt=mietemitgesetzlicherkaufoption&pt=mieteohnekaufoption"
+            "&ty=Flat&st=Wien&nr=3-_&ar=61-_&pd=_-1532"
+        )
+        route_data = {
+            "statusCode": 200,
+            "model": {
+                "units": {
+                    "totalCount": 2,
+                    "items": [
+                        {
+                            "id": 17817,
+                            "type": {"code": "Flat"},
+                            "street": "Fickeysstraße 7",
+                            "staircase": "2",
+                            "floor": "",
+                            "label": "18",
+                            "usableArea": 74.5,
+                            "numberOfRooms": 3,
+                            "postCode": "1110",
+                            "city": "Wien",
+                            "buildingAddress": "1110 Wien, Fickeysstraße 5-7",
+                            "financingOptions": [
+                                {
+                                    "deposit": 4350.0,
+                                    "paymentDemand": 871.88,
+                                    "price": None,
+                                    "proposalType": {
+                                        "code": "MieteOhneKaufoption",
+                                        "label": "Miete ohne Kaufoption",
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "id": 17818,
+                            "type": {"code": "Flat"},
+                            "street": "Wulzendorfstraße 12",
+                            "staircase": "1",
+                            "floor": "1",
+                            "label": "5",
+                            "usableArea": 80,
+                            "numberOfRooms": 4,
+                            "postCode": "1220",
+                            "city": "Wien",
+                            "buildingAddress": "1220 Wien, Wulzendorfstraße 12",
+                            "financingOptions": [
+                                {
+                                    "paymentDemand": None,
+                                    "proposalType": {
+                                        "code": "MieteMitGesetzlicherKaufoption",
+                                        "label": "Miete mit gesetzlicher Kaufoption",
+                                    },
+                                }
+                            ],
+                        },
+                    ],
+                }
+            },
+        }
+        page = f"<script>window.__ROUTE_DATA__={json.dumps(route_data)};</script>"
+
+        offers = parse_offers(source, page_url, page)
+
+        self.assertEqual(len(offers), 2)
+        offer = offers[0]
+        self.assertEqual(offer.location, "1110 Wien")
+        self.assertEqual(offer.title, "Fickeysstraße 7 Stiege 2 Tür 18")
+        self.assertEqual(offer.area_m2, 74.5)
+        self.assertEqual(offer.rooms, 3)
+        self.assertEqual(offer.monthly_cost, 871.88)
+        self.assertIsNone(offer.purchase_price)
+        self.assertIn("/immobiliensuche/17817?returnUrl=", offer.url)
+        self.assertTrue(
+            matches_filters(
+                offer,
+                {"locations": ["Wien"], "min_rooms": 3, "max_monthly_cost": 1500},
+            )
+        )
+        self.assertIsNone(offers[1].monthly_cost)
+        self.assertTrue(
+            matches_filters(
+                offers[1],
+                {"locations": ["Wien"], "min_rooms": 3, "max_monthly_cost": 1500},
+            )
+        )
+
+    def test_arwag_fetches_rent_and_rent_to_buy_without_monthly_cost_cap(self) -> None:
+        source = {
+            "id": "arwag",
+            "name": "ARWAG",
+            "url": "https://www.arwag.at/immobiliensuche/",
+        }
+        rent_card = """
+        <div class="app-ObjectBlockEntry">
+          <div class="app-ObjectBlockEntry-details">
+            <h3 class="app-ObjectBlockEntry-headline">
+              Wohnpark Rennweg | Stiege 13 / Top 9
+            </h3>
+            <p class="app-ObjectBlockEntry-address">
+              <strong>1030 Wien</strong> - Landstraßer Hauptstraße 146/13
+            </p>
+            <p class="app-ObjectBlockEntry-Info">
+              Zimmer: 4 Zimmer Fläche: 104,94 m² Miete: € 1.988,26
+            </p>
+            <a class="app-ObjectBlockEntry-ifNot-marketingTypeRentToBuy"
+               href="/immobilien/rennweg-miete/">Zum Angebot</a>
+            <a class="app-ObjectBlockEntry-if-marketingTypeRentToBuy"
+               href="/immobilien/rennweg-mietkauf/">Zum Angebot</a>
+          </div>
+        </div>
+        """
+        rent_to_buy_card = """
+        <div class="app-ObjectBlockEntry">
+          <div class="app-ObjectBlockEntry-details">
+            <h3 class="app-ObjectBlockEntry-headline">
+              Leben in der Kagraner Flur | Stiege 1 / Top 4
+            </h3>
+            <p class="app-ObjectBlockEntry-address">
+              <strong>1220 Wien</strong> - Breitenleer Straße 16/1
+            </p>
+            <p class="app-ObjectBlockEntry-Info">
+              Zimmer: 3 Zimmer Fläche: 64,82 m²
+              Kaufpreis: € 398.100,00 Anzahlung: € 104.501,00
+            </p>
+            <a class="app-ObjectBlockEntry-ifNot-marketingTypeRentToBuy"
+               href="/immobilien/kagraner-flur-eigentum/">Eigentum</a>
+            <a class="app-ObjectBlockEntry-if-marketingTypeRentToBuy"
+               href="/immobilien/kagraner-flur-mietkauf/">Mietkauf</a>
+          </div>
+        </div>
+        """
+        responses = [
+            json.dumps(
+                {"list": [{"id": "rent-1", "viewToken": "rent-token"}]}
+            ).encode(),
+            json.dumps(
+                {"views": [{"id": "rent-1", "view": rent_card}]}
+            ).encode(),
+            json.dumps(
+                {"list": [{"id": "buy-1", "viewToken": "buy-token"}]}
+            ).encode(),
+            json.dumps(
+                {"views": [{"id": "buy-1", "view": rent_to_buy_card}]}
+            ).encode(),
+        ]
+        filters = {
+            "locations": ["Wien"],
+            "min_rooms": 3,
+            "max_monthly_cost": 1500,
+        }
+
+        with (
+            patch("monitor._request", side_effect=responses) as request,
+            patch("monitor.time.sleep"),
+        ):
+            offers = fetch_source(source, filters)
+
+        self.assertEqual(len(offers), 2)
+        rent_offer, rent_to_buy_offer = offers
+        self.assertEqual(rent_offer.monthly_cost, 1988.26)
+        self.assertEqual(
+            rent_offer.url,
+            "https://www.arwag.at/immobilien/rennweg-miete/",
+        )
+        self.assertTrue(rent_offer.ignore_monthly_cost_filter)
+        self.assertTrue(matches_filters(rent_offer, filters))
+        self.assertIsNone(rent_to_buy_offer.monthly_cost)
+        self.assertEqual(rent_to_buy_offer.purchase_price, 398100)
+        self.assertEqual(
+            rent_to_buy_offer.url,
+            "https://www.arwag.at/immobilien/kagraner-flur-mietkauf/",
+        )
+        self.assertEqual(rent_to_buy_offer.location, "1220 Wien")
+        self.assertEqual(rent_to_buy_offer.rooms, 3)
+        self.assertEqual(rent_to_buy_offer.area_m2, 64.82)
+        self.assertTrue(rent_to_buy_offer.ignore_monthly_cost_filter)
+        self.assertFalse(
+            matches_filters(replace(rent_offer, rooms=2), filters)
+        )
+
+        self.assertEqual(request.call_count, 4)
+        for request_index, marketing_type in ((0, "rent"), (2, "rentToBuy")):
+            request_url = request.call_args_list[request_index].args[0]
+            query = parse_qs(urlsplit(request_url).query)
+            context = json.loads(query["context"][0])
+            self.assertEqual(context["filter_marketingType"], marketing_type)
+            self.assertEqual(context["filter_occupancy"], "residential")
+            self.assertEqual(context["filter_roomCount_min"], 3)
+            self.assertIsNone(context["filter_totalRent_max"])
+            self.assertIsNone(context["filter_downPayment_max"])
+
+    def test_wohnenat_only_fetches_project_details_on_count_changes(self) -> None:
+        project = Offer(
+            source="wohnen.at",
+            title="Dückegasse 11 - DG - Wohnheim",
+            url="https://www.wohnen.at/project",
+            location="1220 Wien",
+            area_m2=None,
+            rooms=None,
+            monthly_cost=None,
+            purchase_price=None,
+            offer_id="project-id",
+            searchable_text="3 Wohnungen",
+            project_units=2,
+        )
+        state: dict[str, str] = {}
+        with (
+            patch("monitor._fetch_wohnenat_units", return_value=[]) as fetch_detail,
+            patch("monitor.time.sleep"),
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(
+                _fetch_changed_wohnenat_units([project], state, False, False),
+                [],
+            )
+            self.assertEqual(
+                _fetch_changed_wohnenat_units([project], state, False, False),
+                [],
+            )
+            fetch_detail.assert_not_called()
+
+            changed_project = replace(project, project_units=3)
+            _fetch_changed_wohnenat_units([changed_project], state, False, False)
+            fetch_detail.assert_called_once_with(changed_project)
+            self.assertIn(
+                "__wohnenat_project__project-id:3",
+                state,
+            )
+            self.assertNotIn(
+                "__wohnenat_project__project-id:2",
+                state,
+            )
 
     def test_extracts_multiword_place_names(self) -> None:
         source = {"id": "wiensued", "name": "Wien-Süd"}
