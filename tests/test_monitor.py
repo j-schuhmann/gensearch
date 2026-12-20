@@ -1,0 +1,205 @@
+import unittest
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+
+from monitor import (
+    Offer,
+    format_message,
+    is_operating_time,
+    matches_filters,
+    parse_offers,
+    run,
+)
+
+
+class OfferParsingTests(unittest.TestCase):
+    def test_extracts_heimbau_offer_and_german_number_formats(self) -> None:
+        source = {"id": "heimbau", "name": "Heimbau"}
+        page = """
+        <article class="listing-card">
+          <h2><a href="/wohnung/0/6c">1220 Wien Arakawastraße 10/1/6C</a></h2>
+          <p>Postleitzahl: 1220</p>
+          <p>Anzahl der Zimmer: 1</p>
+          <p>Wohnnutzfläche: 35,26 m2</p>
+          <p>monatl. Entgelt ca.: € 1.251,75</p>
+        </article>
+        """
+
+        offers = parse_offers(source, "https://www.heimbau.at/wiedervermietung", page)
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].url, "https://www.heimbau.at/wohnung/0/6c")
+        self.assertEqual(offers[0].area_m2, 35.26)
+        self.assertEqual(offers[0].rooms, 1)
+        self.assertEqual(offers[0].monthly_cost, 1251.75)
+        self.assertIsNone(offers[0].purchase_price)
+        self.assertEqual(offers[0].location, "1220 Wien")
+
+    def test_wiensued_only_includes_immediately_available_objects(self) -> None:
+        source = {"id": "wiensued", "name": "Wien-Süd"}
+        page = """
+        <article><a href="/object/available/">Drösing</a>
+          Status Sofort verfügbar Fläche in m² 54 Zimmer 2</article>
+        <article><a href="/object/planned/">Neubau</a>
+          Status In Planung Fläche in m² 70 Zimmer 3</article>
+        """
+
+        offers = parse_offers(source, "https://www.wiensued.at/list/", page)
+
+        self.assertEqual([offer.title for offer in offers], ["Drösing"])
+        self.assertEqual(offers[0].area_m2, 54)
+        self.assertEqual(offers[0].rooms, 2)
+
+    def test_wiensued_title_stops_before_structured_fields(self) -> None:
+        source = {"id": "wiensued", "name": "Wien-Süd"}
+        page = """
+        <article>
+          <a href="/object/engelhartstetten/">
+            2292 Engelhartstetten Bachgasse 27 Wohnverhältnis Miete
+            Status Sofort verfügbar Fläche in m² 56 Zimmer 2
+          </a>
+        </article>
+        """
+
+        offers = parse_offers(source, "https://www.wiensued.at/list/", page)
+
+        self.assertEqual(offers[0].title, "2292 Engelhartstetten Bachgasse 27")
+
+    def test_gesiba_card_does_not_borrow_details_from_adjacent_offer(self) -> None:
+        source = {"id": "gesiba", "name": "GESIBA"}
+        page = """
+        <div>
+          <a href="/immobilien/wohnungen/planned">
+            In Planung Kurbadstraße 3 1100 Wien 73 Wohnungen
+          </a>
+          <a href="/immobilien/wohnungen/available">
+            Sofort verfügbar Besichtigung möglich Musterstraße 1
+            1140 Wien 39,25 m² 1 Zimmer ab € 820,67
+          </a>
+        </div>
+        """
+
+        offers = parse_offers(source, "https://www.gesiba.at/immobilien/wohnungen", page)
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].title, "Sofort verfügbar Besichtigung möglich Musterstraße 1")
+        self.assertEqual(offers[0].monthly_cost, 820.67)
+        self.assertEqual(offers[0].area_m2, 39.25)
+
+    def test_bwsg_sale_price_is_not_reported_as_monthly_rent(self) -> None:
+        source = {"id": "bwsg", "name": "BWSG"}
+        page = """
+        <a href="/objekt/for-sale">Wohnung 85,19 m² 4 Zimmer 2340 Mödling 649.000,00 €</a>
+        <a href="/objekt/for-rent">Wohnung 74,88 m² 3 Zimmer 3500 Krems 948,02 €</a>
+        """
+
+        offers = parse_offers(source, "https://www.bwsg.at/immobilien/", page)
+
+        self.assertEqual(offers[0].monthly_cost, None)
+        self.assertEqual(offers[0].purchase_price, 649000)
+        self.assertEqual(offers[1].monthly_cost, 948.02)
+        self.assertIsNone(offers[1].purchase_price)
+        self.assertEqual(offers[1].rooms, 3)
+        self.assertEqual(offers[1].location, "3500 Krems")
+
+    def test_extracts_multiword_place_names(self) -> None:
+        source = {"id": "wiensued", "name": "Wien-Süd"}
+        page = """
+        <article><a href="/object/st-poelten/">3100 St. Pölten</a>
+          Status Sofort verfügbar Fläche in m² 72 Zimmer 3</article>
+        """
+
+        offers = parse_offers(source, "https://www.wiensued.at/list/", page)
+
+        self.assertEqual(offers[0].location, "3100 St. Pölten")
+
+
+class FilterAndNotificationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.offer = Offer(
+            source="Heimbau",
+            title="Wohnung <neu>",
+            url="https://example.test/wohnung/1?a=1&b=2",
+            location="1220 Wien",
+            area_m2=54,
+            rooms=2,
+            monthly_cost=820.5,
+            purchase_price=None,
+            offer_id="abc",
+            searchable_text="1220 Wien, sofort verfügbar",
+        )
+
+    def test_filters_reject_missing_values_and_support_combined_criteria(self) -> None:
+        self.assertTrue(
+            matches_filters(
+                self.offer,
+                {
+                    "locations": ["1220"],
+                    "max_monthly_cost": 900,
+                    "min_area_m2": 50,
+                    "min_rooms": 2,
+                },
+            )
+        )
+        self.assertFalse(matches_filters(self.offer, {"max_monthly_cost": 800}))
+        self.assertFalse(
+            matches_filters(
+                self.offer,
+                {"min_area_m2": 55, "max_monthly_cost": 1000},
+            )
+        )
+
+    def test_message_escapes_html_and_contains_deep_link(self) -> None:
+        message = format_message(self.offer)
+
+        self.assertIn("Wohnung &lt;neu&gt;", message)
+        self.assertIn("a=1&amp;b=2", message)
+        self.assertIn("€ 820,50", message)
+        self.assertIn('href="https://example.test/wohnung/1?a=1&amp;b=2"', message)
+
+    def test_operating_window_uses_weekdays_and_vienna_local_time(self) -> None:
+        utc = timezone.utc
+        self.assertTrue(is_operating_time(datetime(2026, 12, 21, 5, 0, tzinfo=utc)))
+        self.assertTrue(is_operating_time(datetime(2026, 12, 21, 19, 59, tzinfo=utc)))
+        self.assertFalse(is_operating_time(datetime(2026, 12, 21, 20, 0, tzinfo=utc)))
+        self.assertFalse(is_operating_time(datetime(2026, 12, 19, 11, 0, tzinfo=utc)))
+        self.assertTrue(is_operating_time(datetime(2026, 6, 22, 4, 0, tzinfo=utc)))
+        self.assertTrue(is_operating_time(datetime(2026, 6, 22, 5, 0, tzinfo=utc)))
+        self.assertFalse(is_operating_time(datetime(2026, 6, 22, 19, 0, tzinfo=utc)))
+
+    def test_initial_run_seeds_existing_offers_without_notifying(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {},
+                        "sources": [
+                            {"id": "heimbau", "name": "Heimbau", "url": "https://example.test"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(
+                    "os.environ",
+                    {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "123"},
+                ),
+                patch("monitor.is_operating_time", return_value=True),
+                patch("monitor.fetch_source", return_value=[self.offer]),
+                patch("monitor.send_telegram") as send_telegram,
+            ):
+                run(config, state)
+
+            send_telegram.assert_not_called()
+            self.assertIn("__initialized__", json.loads(state.read_text(encoding="utf-8")))
+
+
+if __name__ == "__main__":
+    unittest.main()

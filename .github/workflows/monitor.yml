@@ -1,0 +1,42 @@
+name: GBV-Angebotsmonitor
+
+on:
+  schedule:
+    # GitHub cron is UTC. The Python time guard uses Europe/Vienna and handles DST.
+    - cron: "*/10 5-18 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gbv-monitor-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Restore seen-offer state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: gbv-state-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gbv-state-${{ github.ref_name }}-
+      - name: Poll listings and notify
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python monitor.py
+      - name: Save seen-offer state
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: gbv-state-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}

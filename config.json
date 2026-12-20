@@ -1,0 +1,45 @@
+{
+  "filters": {
+    "locations": [],
+    "max_monthly_cost": null,
+    "min_area_m2": null,
+    "max_area_m2": null,
+    "min_rooms": null,
+    "max_rooms": null,
+    "include_keywords": [],
+    "exclude_keywords": []
+  },
+  "sources": [
+    {
+      "id": "sozialbau",
+      "name": "SOZIALBAU AG",
+      "url": "https://angebote.sozialbau.at/sobitvX/htmlprospect/home.xhtml",
+      "enabled": false,
+      "note": "Die Angebotsplattform verlangt Registrierung/Anmeldung; kein anonymer Abruf."
+    },
+    {
+      "id": "gesiba",
+      "name": "GESIBA",
+      "url": "https://www.gesiba.at/immobilien/wohnungen",
+      "enabled": true
+    },
+    {
+      "id": "heimbau",
+      "name": "Heimbau",
+      "url": "https://www.heimbau.at/wiedervermietung",
+      "enabled": true
+    },
+    {
+      "id": "bwsg",
+      "name": "BWSG",
+      "url": "https://www.bwsg.at/immobilien/immobilie-suchen/",
+      "enabled": true
+    },
+    {
+      "id": "wiensued",
+      "name": "Wien-Süd",
+      "url": "https://www.wiensued.at/wohnen/sofort-verfuegbar/",
+      "enabled": true
+    }
+  ]
+}
