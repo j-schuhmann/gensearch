@@ -12,7 +12,7 @@ benötigt keine zusätzlichen Python-Pakete.
    Chat-ID jeder Person.
 3. Unter **Settings → Secrets and variables → Actions** diese Repository-Secrets
    anlegen:
-   - `TELEGRAM_BOT_TOKEN`
+   - `TELEGRAM_BOT_TOKEN` — BotFather-Token ohne Leerzeichen/Zeilenumbrüche
    - `TELEGRAM_CHAT_IDS` — Chat-IDs durch Kommas oder Leerzeichen getrennt,
      zum Beispiel `123456789,987654321`
 4. Unter **Actions** den Workflow aktivieren. Ein manueller Start über

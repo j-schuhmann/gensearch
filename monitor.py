@@ -776,7 +776,7 @@ def run(
     if not isinstance(filters, dict):
         raise RuntimeError("'filters' muss ein JSON-Objekt sein")
 
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip() or None
     chat_ids = parse_telegram_chat_ids(
         os.environ.get("TELEGRAM_CHAT_IDS"),
         os.environ.get("TELEGRAM_CHAT_ID"),

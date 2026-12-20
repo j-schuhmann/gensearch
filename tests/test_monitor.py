@@ -294,7 +294,7 @@ class FilterAndNotificationTests(unittest.TestCase):
                 patch.dict(
                     "os.environ",
                     {
-                        "TELEGRAM_BOT_TOKEN": "test-token",
+                        "TELEGRAM_BOT_TOKEN": " \ntest-token \r\n",
                         "TELEGRAM_CHAT_IDS": "123,456",
                     },
                 ),
@@ -307,6 +307,9 @@ class FilterAndNotificationTests(unittest.TestCase):
             self.assertEqual(
                 [call.args[2] for call in send_telegram.call_args_list],
                 ["123", "456"],
+            )
+            self.assertTrue(
+                all(call.args[1] == "test-token" for call in send_telegram.call_args_list)
             )
 
     def test_notify_existing_resends_known_offers_to_every_recipient(self) -> None:
