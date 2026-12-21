@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from monitor import (
     Offer,
+    SourceTimeoutError,
     _request,
     _fetch_changed_wohnenat_units,
     _fetch_wohnenat_units,
@@ -943,6 +944,56 @@ class FilterAndNotificationTests(unittest.TestCase):
             saved_state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertIn(unmatched_offer.offer_id, saved_state)
 
+    def test_timed_out_source_is_skipped_and_later_sources_continue(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state_path = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {},
+                        "sources": [
+                            {"id": "heimbau", "name": "Heimbau", "url": "https://example.test"},
+                            {"id": "bwsg", "name": "BWSG", "url": "https://example.test"},
+                            {"id": "gesiba", "name": "GESIBA", "url": "https://example.test"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state_path.write_text(
+                json.dumps(
+                    {"__initialized__": datetime.now(timezone.utc).isoformat()}
+                ),
+                encoding="utf-8",
+            )
+
+            def fetch_source_for_test(source, filters):
+                if source["id"] == "bwsg":
+                    raise SourceTimeoutError("The read operation timed out")
+                if source["id"] == "gesiba":
+                    return [self.offer]
+                return []
+
+            output = StringIO()
+            with (
+                patch.dict(
+                    "os.environ",
+                    {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "123"},
+                ),
+                patch("monitor.is_operating_time", return_value=True),
+                patch("monitor.fetch_source", side_effect=fetch_source_for_test),
+                patch("monitor.send_telegram") as send_telegram,
+                patch("monitor.time.sleep"),
+                redirect_stdout(output),
+            ):
+                run(config, state_path)
+
+            self.assertIn("BWSG: Zeitüberschreitung", output.getvalue())
+            self.assertIn("GESIBA: 1 passende Angebote gefunden", output.getvalue())
+            send_telegram.assert_called_once()
+
     def test_chat_id_list_is_deduplicated_and_keeps_legacy_single_id(self) -> None:
         self.assertEqual(
             parse_telegram_chat_ids("123, 456\n123;789"),
@@ -968,6 +1019,29 @@ class FilterAndNotificationTests(unittest.TestCase):
                     b"{}",
                     error_context="Telegram API",
                 )
+
+    def test_provider_request_timeouts_raise_source_timeout_error(self) -> None:
+        for error in (
+            TimeoutError("The read operation timed out"),
+            URLError(TimeoutError("The read operation timed out")),
+        ):
+            with patch("monitor.urlopen", side_effect=error):
+                with self.assertRaisesRegex(
+                    SourceTimeoutError,
+                    "The read operation timed out",
+                ):
+                    _request("https://example.test")
+
+        timeout_response = HTTPError(
+            "https://example.test",
+            504,
+            "Gateway Timeout",
+            None,
+            BytesIO(b""),
+        )
+        with patch("monitor.urlopen", side_effect=timeout_response):
+            with self.assertRaisesRegex(SourceTimeoutError, "HTTP 504"):
+                _request("https://example.test")
 
     def test_telegram_request_declares_json_content_type(self) -> None:
         captured = {}

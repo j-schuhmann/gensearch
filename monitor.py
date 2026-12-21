@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import errno
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -46,6 +47,10 @@ TELEGRAM_RETRY_BACKOFF_SECONDS = 1.0
 
 
 class TelegramConnectionError(RuntimeError):
+    pass
+
+
+class SourceTimeoutError(RuntimeError):
     pass
 
 
@@ -827,6 +832,10 @@ def _request(
         with response_context as response:
             return response.read()
     except HTTPError as exc:
+        if error_context != "Telegram API" and exc.code in {408, 504}:
+            raise SourceTimeoutError(
+                f"HTTP {exc.code} beim Abruf von {error_context or url}"
+            ) from exc
         if error_context == "Telegram API":
             try:
                 error_payload = json.loads(exc.read().decode("utf-8"))
@@ -849,7 +858,21 @@ def _request(
             (ConnectionError, TimeoutError),
         ):
             raise TelegramConnectionError(message) from exc
+        if _is_timeout_reason(reason):
+            raise SourceTimeoutError(message) from exc
         raise RuntimeError(message) from None
+
+
+def _is_timeout_reason(reason: object) -> bool:
+    if isinstance(reason, TimeoutError):
+        return True
+    if isinstance(reason, OSError):
+        if reason.errno == errno.ETIMEDOUT:
+            return True
+        reason = str(reason)
+    return isinstance(reason, str) and (
+        "timed out" in reason.casefold() or "timeout" in reason.casefold()
+    )
 
 
 def fetch_source(
@@ -1640,14 +1663,36 @@ def run(
         if last_request and wait > 0:
             time.sleep(wait)
         fetch_started = time.monotonic()
-        offers = fetch_source(source, filters)
-        if source["id"] == "wohnenat":
-            offers = _fetch_changed_wohnenat_units(
-                offers,
-                state,
-                dry_run,
-                notify_existing,
+        try:
+            offers = fetch_source(source, filters)
+        except SourceTimeoutError as exc:
+            last_request = time.monotonic()
+            print(
+                f"{source['name']}: Zeitüberschreitung nach "
+                f"{time.monotonic() - source_started:.1f}s; "
+                f"Quelle wird übersprungen: {exc}",
+                flush=True,
             )
+            continue
+        if source["id"] == "wohnenat":
+            previous_state = state.copy()
+            try:
+                offers = _fetch_changed_wohnenat_units(
+                    offers,
+                    state,
+                    dry_run,
+                    notify_existing,
+                )
+            except SourceTimeoutError as exc:
+                state = previous_state
+                last_request = time.monotonic()
+                print(
+                    f"{source['name']}: Zeitüberschreitung nach "
+                    f"{time.monotonic() - source_started:.1f}s; "
+                    f"Quelle wird übersprungen: {exc}",
+                    flush=True,
+                )
+                continue
         print(
             f"{source['name']}: Abrufzeit "
             f"{time.monotonic() - fetch_started:.1f}s",
