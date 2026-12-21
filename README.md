@@ -86,10 +86,13 @@ Der Workflow startet werktags alle zehn Minuten zwischen 05:07 und 18:57 UTC.
 Winter ungefähr von 06:00 bis 19:50 Uhr und im Sommer von 07:00 bis 20:50 Uhr
 Wiener Zeit. Das sind höchstens 84 geplante Läufe pro Arbeitstag bzw. bei 23
 Arbeitstagen 1.932 Läufe im Monat.
-Der Job ist auf eine Minute begrenzt; damit bleibt er unter 2.000 abgerechneten
-Minuten, sofern die Begrenzung nicht häufig erreicht wird. GitHub kann
-geplante Läufe verzögern oder auslassen; der Zeitplan ist keine
-Echtzeitgarantie.
+Der Poll-Job hat ein Zeitlimit von zwei Minuten. Die Protokolle zeigen Abruf-
+und Gesamtdauer pro Anbieter, damit langsame Quellen erkennbar sind. Bei 1.932
+Läufen pro Monat entsprächen zwei Minuten pro Lauf bis zu 3.864 Runner-Minuten;
+das kann das 2.000-Minuten-Freikontingent überschreiten. Beobachte deshalb die
+tatsächlichen Laufzeiten und den Actions-Verbrauch; das Timeout ist eine
+Sicherheitsgrenze, kein Zielwert. GitHub kann geplante Läufe verzögern oder
+auslassen; der Zeitplan ist keine Echtzeitgarantie.
 
 Der Workflow speichert den Deduplizierungsstatus in GitHub Actions Cache. Der
 Cache ist nicht als dauerhafte Datenbank garantiert; nach einem Cache-Verlust

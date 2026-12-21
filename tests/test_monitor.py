@@ -896,6 +896,53 @@ class FilterAndNotificationTests(unittest.TestCase):
             self.assertIn("Wohnung &lt;neu&gt;", result)
             self.assertNotIn("Kapfenberg", result)
 
+    def test_run_saves_completed_source_state_before_fetching_next_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state_path = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {"locations": ["Wien"]},
+                        "sources": [
+                            {"id": "heimbau", "name": "Heimbau", "url": "https://example.test"},
+                            {"id": "bwsg", "name": "BWSG", "url": "https://example.test"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state_path.write_text(
+                json.dumps(
+                    {"__initialized__": datetime.now(timezone.utc).isoformat()}
+                ),
+                encoding="utf-8",
+            )
+            unmatched_offer = replace(
+                self.offer,
+                location="Graz",
+                searchable_text="Graz",
+                offer_id="unmatched",
+            )
+            with (
+                patch.dict(
+                    "os.environ",
+                    {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "123"},
+                ),
+                patch("monitor.is_operating_time", return_value=True),
+                patch(
+                    "monitor.fetch_source",
+                    side_effect=[[unmatched_offer], RuntimeError("source failed")],
+                ),
+                patch("monitor.time.sleep"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "source failed"):
+                    run(config, state_path)
+
+            saved_state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertIn(unmatched_offer.offer_id, saved_state)
+
     def test_chat_id_list_is_deduplicated_and_keeps_legacy_single_id(self) -> None:
         self.assertEqual(
             parse_telegram_chat_ids("123, 456\n123;789"),

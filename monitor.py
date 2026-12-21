@@ -907,11 +907,12 @@ def _parse_arwag_offer(
     if card is None:
         raise RuntimeError(f"ARWAG: Objektkarte für Angebot {listing_id} fehlt")
 
+    card_nodes = card.descendants()
     card_text = _clean_text(card.text())
     headline = next(
         (
             node
-            for node in card.descendants()
+            for node in card_nodes
             if node.tag == "h3"
             and "app-ObjectBlockEntry-headline"
             in str(node.attrs.get("class") or "").split()
@@ -929,7 +930,7 @@ def _parse_arwag_offer(
     detail_link = next(
         (
             node
-            for node in card.descendants()
+            for node in card_nodes
             if node.tag == "a"
             and target_link_class in str(node.attrs.get("class") or "").split()
         ),
@@ -947,7 +948,7 @@ def _parse_arwag_offer(
     address = next(
         (
             node
-            for node in card.descendants()
+            for node in card_nodes
             if node.tag == "p"
             and "app-ObjectBlockEntry-address"
             in str(node.attrs.get("class") or "").split()
@@ -1626,13 +1627,19 @@ def run(
 
     last_request = 0.0
     last_telegram_send: dict[str, float] = {}
+    state_changed = False
     for source in config["sources"]:
+        if state_changed and not dry_run:
+            _save_state(state_path, state)
+            state_changed = False
         if not source.get("enabled", True):
             print(f"Übersprungen: {source['name']} — {source.get('note', 'deaktiviert')}")
             continue
+        source_started = time.monotonic()
         wait = MIN_REQUEST_INTERVAL_SECONDS - (time.monotonic() - last_request)
         if last_request and wait > 0:
             time.sleep(wait)
+        fetch_started = time.monotonic()
         offers = fetch_source(source, filters)
         if source["id"] == "wohnenat":
             offers = _fetch_changed_wohnenat_units(
@@ -1641,6 +1648,11 @@ def run(
                 dry_run,
                 notify_existing,
             )
+        print(
+            f"{source['name']}: Abrufzeit "
+            f"{time.monotonic() - fetch_started:.1f}s",
+            flush=True,
+        )
         last_request = time.monotonic()
         filter_results = [
             (offer, matches_filters(offer, filters))
@@ -1681,12 +1693,18 @@ def run(
                         last_telegram_send[chat_id] = time.monotonic()
                         state[delivery_key] = datetime.now(timezone.utc).isoformat()
                         _save_state(state_path, state)
+                        state_changed = False
                     print(
                         f"Benachrichtigt an {len(chat_ids)} Empfänger: {offer.title}"
                     )
             state[offer.offer_id] = datetime.now(timezone.utc).isoformat()
             if not dry_run:
-                _save_state(state_path, state)
+                state_changed = True
+        print(
+            f"{source['name']}: Laufzeit "
+            f"{time.monotonic() - source_started:.1f}s",
+            flush=True,
+        )
     if dry_run:
         print("Testlauf: Statusdatei und Telegram wurden nicht verändert.")
     else:
