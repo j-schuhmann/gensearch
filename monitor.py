@@ -768,7 +768,7 @@ def matches_filters(offer: Offer, filters: dict[str, Any]) -> bool:
     return True
 
 
-def format_message(offer: Offer) -> str:
+def format_message(offer: Offer, test_run: bool = False) -> str:
     details = [
         f"<b>{html.escape(offer.title)}</b>",
         f"<b>Anbieter:</b> {html.escape(offer.source)}",
@@ -800,7 +800,11 @@ def format_message(offer: Offer) -> str:
         f'<a href="{html.escape(offer.url, quote=True)}">'
         f"{html.escape(link_label)}</a>"
     )
-    return "\n".join(details)
+    message = "\n".join(details)
+    if test_run:
+        marker = "-------------TESTRUN----------"
+        return f"{marker}\n{message}\n{marker}"
+    return message
 
 
 def _request(
@@ -1715,7 +1719,7 @@ def run(
                         f"{offer.title}"
                     )
             elif matches:
-                message = format_message(offer)
+                message = format_message(offer, test_run=notify_existing)
                 if dry_run:
                     print(f"[Vorschau]\n{message}\n")
                 else:

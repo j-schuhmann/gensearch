@@ -1092,10 +1092,19 @@ class FilterAndNotificationTests(unittest.TestCase):
     def test_message_escapes_html_and_contains_deep_link(self) -> None:
         message = format_message(self.offer)
 
+        self.assertNotIn("-------------TESTRUN----------", message)
         self.assertIn("Wohnung &lt;neu&gt;", message)
         self.assertIn("a=1&amp;b=2", message)
         self.assertIn("€ 820,50", message)
         self.assertIn('href="https://example.test/wohnung/1?a=1&amp;b=2"', message)
+
+    def test_test_run_message_is_wrapped_with_marker(self) -> None:
+        marker = "-------------TESTRUN----------"
+
+        message = format_message(self.offer, test_run=True)
+
+        self.assertTrue(message.startswith(f"{marker}\n"))
+        self.assertTrue(message.endswith(f"\n{marker}"))
 
     def test_operating_window_uses_weekdays_and_vienna_local_time(self) -> None:
         utc = timezone.utc
@@ -1252,6 +1261,14 @@ class FilterAndNotificationTests(unittest.TestCase):
             self.assertEqual(
                 [call.args[2] for call in send_telegram.call_args_list],
                 ["123", "456"],
+            )
+            marker = "-------------TESTRUN----------"
+            self.assertTrue(
+                all(
+                    call.args[0].startswith(f"{marker}\n")
+                    and call.args[0].endswith(f"\n{marker}")
+                    for call in send_telegram.call_args_list
+                )
             )
 
 

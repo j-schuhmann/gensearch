@@ -20,7 +20,8 @@ zusätzlichen Python-Pakete.
    **Run workflow** führt standardmäßig denselben normalen Poll wie der Cron-Job
    aus. Nur wenn `notify_existing` ausdrücklich aktiviert wird, startet der
    Test-Job und sendet **alle aktuell passenden Angebote erneut an alle
-   Empfänger**, auch wenn sie schon bekannt sind. Das kann viele Nachrichten
+   Empfänger**, auch wenn sie schon bekannt sind. Jede Testnachricht beginnt
+   und endet mit `-------------TESTRUN----------`. Das kann viele Nachrichten
    erzeugen; nur zum Testen aktivieren. Pushes und Pull Requests starten
    zusätzlich einen CI-Job mit Unit- und Konfigurationstests; dieser Job fragt
    keine Anbieter ab und benötigt keine Telegram-Secrets.

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       notify_existing:
-        description: "Resend every currently matching offer to all recipients (test only)"
+        description: "Resend all matching offers as test messages with a TESTRUN marker"
         required: false
         type: boolean
         default: false
