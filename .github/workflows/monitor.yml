@@ -3,7 +3,7 @@ name: GBV-Angebotsmonitor
 on:
   schedule:
     # GitHub cron is UTC. The Python time guard uses Europe/Vienna and handles DST.
-    - cron: "*/10 5-18 * * 1-5"
+    - cron: "7,17,27,37,47,57 5-18 * * 1-5"
   workflow_dispatch:
 
 permissions:
