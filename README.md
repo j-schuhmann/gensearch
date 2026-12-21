@@ -1,7 +1,7 @@
 # Österreichischer GBV-Angebotsmonitor
 
 Ein Python-Monitor fragt öffentliche Angebotslisten von SOZIALBAU, GESIBA,
-Heimbau, Bauhilfe, NHG, Lebenswert Wohnen, BWSG, Wien-Süd, ÖSW, ÖVW,
+Heimbau, Bauhilfe, Lebenswert Wohnen, BWSG, Wien-Süd, ÖSW, ÖVW,
 wohnen.at, Siedlungsunion, FRIEDEN, SGN und ARWAG ab, wendet Filter aus
 `config.json` an und sendet neu gefundene Treffer als Telegram-Direktnachricht
 mit Link zum Inserat. Er benötigt keine zusätzlichen Python-Pakete.
@@ -33,9 +33,9 @@ mit Link zum Inserat. Er benötigt keine zusätzlichen Python-Pakete.
    ohne erkannten Ort werden bei gesetztem Ortsfilter ausgeschlossen.
    Die Zimmer-Untergrenze ist 3. BWSG, GESIBA und Wien-Süd filtern dies bereits
    über ihre Such-URLs; Heimbau, Bauhilfe, SOZIALBAU und SGN werden nach den
-   ausgelesenen Zimmerangaben gefiltert. NHG und Lebenswert Wohnen übernehmen
-   Zimmer-, Orts- und Preisgrenzen bereits in der Suche und werden danach
-   nochmals mit den gemeinsamen Filtern geprüft.
+   ausgelesenen Zimmerangaben gefiltert. Lebenswert Wohnen übernimmt Zimmer-,
+   Orts- und Preisgrenzen bereits in der Suche; die gemeinsamen Filter prüfen
+   die Ergebnisse zusätzlich.
    Das maximale Monatsentgelt beträgt für alle Anbieter außer ARWAG 1.500 €;
    Angebote ohne angegebenes Monatsentgelt bleiben dabei berücksichtigt.
    ÖSW wird mit den konfigurierten Filtern für Wohnung, Miete und 80–100 m²
@@ -55,9 +55,8 @@ mit Link zum Inserat. Er benötigt keine zusätzlichen Python-Pakete.
    Wohnungstyp, Wien, Zimmer, Fläche und Preis. Der monatliche Preis wird aus
    dem Nutzungsentgelt gelesen, nicht aus der zusätzlich angezeigten Kaution.
    Bauhilfe lädt die Detailseiten der gelisteten Sofort-Wohnungen, um
-   Monatsentgelt, Fläche und Zimmer zu erfassen. NHG lädt die gefilterten
-   Projektseiten und berücksichtigt nur verfügbare, nicht reservierte Tops.
-   Lebenswert Wohnen fragt über die öffentliche Suchmaske Mietwohnungen ab und
+   Monatsentgelt, Fläche und Zimmer zu erfassen. Lebenswert Wohnen fragt über
+   die öffentliche Suchmaske Mietwohnungen ab und
    folgt den Ergebnisseiten. SGN berücksichtigt nur als Miete ausgewiesene
    Wohnungszeilen, nicht Stellplätze oder Eigentumsangebote.
    ARWAG lädt Wohnangebote ab drei Zimmern sowohl für Miete als auch Mietkauf.
@@ -153,6 +152,7 @@ Zimmeranzahl; der Monitor fragt deshalb 3 und 4 Zimmer einzeln ab. Bei Quellen
 mit Zimmer-Spannen wird die Spanne angezeigt und ein Treffer gewertet, wenn sie
 die Zimmer-Untergrenze erfüllt. Bei Änderungen am HTML-Markup müssen die Parser
 in `monitor.py` angepasst werden. Bei einem HTTP-Timeout wird die betroffene
-Quelle protokolliert und für diesen Lauf übersprungen; die übrigen Quellen
-werden weiter abgefragt. Andere Abruffehler bleiben sichtbar und brechen den
-Lauf ab.
+Quelle protokolliert und für diesen Lauf übersprungen; ebenso wird bei HTTP 403
+die betroffene Quelle als zugriffsverweigert protokolliert und übersprungen.
+Die übrigen Quellen werden weiter abgefragt. Andere Abruffehler bleiben
+sichtbar und brechen den Lauf ab.

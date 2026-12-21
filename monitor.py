@@ -55,6 +55,10 @@ class SourceTimeoutError(RuntimeError):
     pass
 
 
+class SourceAccessDeniedError(RuntimeError):
+    pass
+
+
 OFFER_LINKS = {
     "gesiba": re.compile(r"/immobilien/wohnungen/[^/?#]+", re.IGNORECASE),
     "heimbau": re.compile(r"/wohnung/[^/?#]+", re.IGNORECASE),
@@ -1046,6 +1050,11 @@ def _request(
         with response_context as response:
             return response.read()
     except HTTPError as exc:
+        if exc.code == 403 and error_context != "Telegram API":
+            exc.close()
+            raise SourceAccessDeniedError(
+                f"HTTP 403 beim Abruf von {error_context or url}"
+            ) from None
         if error_context != "Telegram API" and exc.code in {408, 504}:
             raise SourceTimeoutError(
                 f"HTTP {exc.code} beim Abruf von {error_context or url}"
@@ -1097,8 +1106,6 @@ def fetch_source(
         return _fetch_sozialbau(source)
     if source["id"] == "bauhilfe":
         return _fetch_bauhilfe(source)
-    if source["id"] == "nhg":
-        return _fetch_nhg(source, filters or {})
     if source["id"] == "lebenswert":
         return _fetch_lebenswert(source, filters or {})
     if source["id"] == "sgn":
@@ -1134,200 +1141,6 @@ def _request_after_pause(
         error_context=error_context,
         extra_headers=extra_headers,
     )
-
-
-def _nhg_search_url(
-    source_url: str,
-    location: str | None,
-    filters: dict[str, Any],
-) -> str:
-    parsed = urlsplit(source_url)
-    parameters = [
-        (key, value)
-        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key not in {"city", "rechtsform", "rooms", "rent"}
-    ]
-    if location:
-        city = re.sub(r"^\d{4}\s+", "", str(location)).strip()
-        parameters.append(("city", city))
-    parameters.append(("rechtsform", "miete"))
-    minimum_rooms = filters.get("min_rooms")
-    if minimum_rooms is not None:
-        first_room = max(1, int(float(minimum_rooms)))
-        room_options = [str(room) for room in range(first_room, 4)]
-        if first_room <= 4:
-            room_options.append("4")
-        if room_options:
-            parameters.append(("rooms", "+".join(room_options)))
-    maximum_cost = filters.get("max_monthly_cost")
-    if maximum_cost is not None:
-        parameters.append(("rent", str(int(float(maximum_cost)))))
-    return urlunsplit(parsed._replace(query=urlencode(parameters), fragment=""))
-
-
-def _nhg_projects(
-    page_url: str,
-    page: str,
-    locations: list[Any],
-) -> list[tuple[str, str, str | None]]:
-    parser = _DocumentParser()
-    parser.feed(page)
-    projects: list[tuple[str, str, str | None]] = []
-    seen: set[str] = set()
-    for anchor in parser.root.descendants():
-        href = anchor.attrs.get("href") if anchor.tag == "a" else None
-        if not href or "/Projekte/Details/" not in str(href):
-            continue
-        project_url = urljoin(page_url, str(href))
-        query = dict(parse_qsl(urlsplit(project_url).query))
-        project_id = query.get("id")
-        if not project_id or project_id in seen:
-            continue
-        card = _clean_text(anchor.parent.text()) if anchor.parent else ""
-        location = _extract_location(card)
-        if locations and location and not any(
-            re.search(
-                rf"(?<!\w){re.escape(str(requested).casefold())}(?!\w)",
-                location.casefold(),
-            )
-            for requested in locations
-        ):
-            continue
-        seen.add(project_id)
-        projects.append((project_url, project_id, location))
-    return projects
-
-
-def _parse_nhg_project_offers(
-    source: dict[str, Any],
-    project_url: str,
-    project_id: str,
-    project_location: str | None,
-    page: str,
-) -> list[Offer]:
-    parser = _DocumentParser()
-    parser.feed(page)
-    offers: list[Offer] = []
-    for header in parser.root.descendants():
-        classes = str(header.attrs.get("class") or "").split()
-        top_id = header.attrs.get("data-top-id") if header.tag == "header" else None
-        if "dropdown__head" not in classes or not top_id:
-            continue
-
-        dropdown = header.parent
-        if dropdown is None or "dropdown" not in str(
-            dropdown.attrs.get("class") or ""
-        ).split():
-            raise RuntimeError(f"NHG: Status für Top {top_id} nicht lesbar")
-        body = next(
-            (
-                node
-                for node in dropdown.descendants()
-                if "dropdown__body" in str(node.attrs.get("class") or "").split()
-            ),
-            None,
-        )
-        if body is None:
-            raise RuntimeError(f"NHG: Status für Top {top_id} fehlt")
-        status = _clean_text(body.text()).casefold()
-        if (
-            "reserviert" in status
-            or re.search(r"\bnicht\s+verfügbar\b", status)
-            or "verfügbar" not in status
-        ):
-            continue
-
-        title_node = next(
-            (
-                node
-                for node in header.descendants()
-                if "dropdown__title" in str(node.attrs.get("class") or "").split()
-            ),
-            None,
-        )
-        if title_node is None:
-            raise RuntimeError(f"NHG: Objektdaten für Top {top_id} fehlen")
-        parts = [
-            _clean_text(child.text())
-            for child in title_node.children
-            if isinstance(child, _Node) and _clean_text(child.text())
-        ]
-        details = parts[0] if parts else _clean_text(title_node.text())
-        address = parts[1] if len(parts) > 1 else ""
-        top_name = parts[2] if len(parts) > 2 else f"Top {top_id}"
-        title = _clean_text(f"{address} – {top_name}") if address else top_name
-        query = [
-            (key, value)
-            for key, value in parse_qsl(
-                urlsplit(project_url).query,
-                keep_blank_values=True,
-            )
-            if key != "topId"
-        ]
-        query.append(("topId", str(top_id)))
-        offer_url = urlunsplit(
-            urlsplit(project_url)._replace(query=urlencode(query), fragment="")
-        )
-        offers.append(
-            Offer(
-                source=source["name"],
-                title=title,
-                url=offer_url,
-                location=_extract_location(address) or project_location,
-                area_m2=_extract_area(details),
-                rooms=_extract_rooms(details),
-                monthly_cost=_extract_cost(details),
-                purchase_price=None,
-                offer_id=hashlib.sha256(
-                    f"{source['id']}|{project_id}|{top_id}".encode("utf-8")
-                ).hexdigest(),
-                searchable_text=f"{details} {address} {status}",
-            )
-        )
-    return offers
-
-
-def _fetch_nhg(
-    source: dict[str, Any],
-    filters: dict[str, Any],
-) -> list[Offer]:
-    locations = filters.get("locations", [])
-    search_locations: list[Any] = list(locations) if locations else [None]
-    projects: list[tuple[str, str, str | None]] = []
-    seen_projects: set[str] = set()
-    requests_made = 0
-    for location in search_locations:
-        if requests_made:
-            time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
-        search_url = _nhg_search_url(source["url"], location, filters)
-        page = _request(search_url, error_context="NHG-Suche").decode(
-            "utf-8", errors="replace"
-        )
-        requests_made += 1
-        for project in _nhg_projects(search_url, page, locations):
-            if project[1] not in seen_projects:
-                seen_projects.add(project[1])
-                projects.append(project)
-
-    offers: list[Offer] = []
-    for project_url, project_id, project_location in projects:
-        if requests_made:
-            time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
-        page = _request(
-            project_url,
-            error_context=f"NHG-Projekt {project_id}",
-        ).decode("utf-8", errors="replace")
-        requests_made += 1
-        offers.extend(
-            _parse_nhg_project_offers(
-                source,
-                project_url,
-                project_id,
-                project_location,
-                page,
-            )
-        )
-    return offers
 
 
 def _lebenswert_form_value(
@@ -2294,10 +2107,15 @@ def run(
         fetch_started = time.monotonic()
         try:
             offers = fetch_source(source, filters)
-        except SourceTimeoutError as exc:
+        except (SourceTimeoutError, SourceAccessDeniedError) as exc:
             last_request = time.monotonic()
+            status = (
+                "Zeitüberschreitung"
+                if isinstance(exc, SourceTimeoutError)
+                else "Zugriff verweigert"
+            )
             print(
-                f"{source['name']}: Zeitüberschreitung nach "
+                f"{source['name']}: {status} nach "
                 f"{time.monotonic() - source_started:.1f}s; "
                 f"Quelle wird übersprungen: {exc}",
                 flush=True,
@@ -2312,11 +2130,16 @@ def run(
                     dry_run,
                     notify_existing,
                 )
-            except SourceTimeoutError as exc:
+            except (SourceTimeoutError, SourceAccessDeniedError) as exc:
                 state = previous_state
                 last_request = time.monotonic()
+                status = (
+                    "Zeitüberschreitung"
+                    if isinstance(exc, SourceTimeoutError)
+                    else "Zugriff verweigert"
+                )
                 print(
-                    f"{source['name']}: Zeitüberschreitung nach "
+                    f"{source['name']}: {status} nach "
                     f"{time.monotonic() - source_started:.1f}s; "
                     f"Quelle wird übersprungen: {exc}",
                     flush=True,

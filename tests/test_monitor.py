@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from monitor import (
     Offer,
+    SourceAccessDeniedError,
     SourceTimeoutError,
     _request,
     _fetch_changed_wohnenat_units,
@@ -166,87 +167,6 @@ class OfferParsingTests(unittest.TestCase):
         self.assertEqual(offers[0].monthly_cost, 834.38)
         self.assertIsNone(offers[0].purchase_price)
         self.assertEqual(request.call_count, 2)
-
-    def test_nhg_excludes_reserved_and_unavailable_units(self) -> None:
-        source = {
-            "id": "nhg",
-            "name": "NHG",
-            "url": "https://www.nhg.at/angebot/",
-        }
-        search_page = """
-        <div class="map__group-content">
-          <p>1100 Wien Musterstraße 1</p>
-        </div>
-        <a href="/Projekte/Details/?id=123&topId=99">Zum Projekt</a>
-        """
-        project_page = """
-        <div class="dropdown">
-          <header class="dropdown__head" data-top-id="101">
-            <div class="dropdown__title">
-              <span>3 Zimmer | 82 m² | monatliche Kosten: € 1.200,00</span>
-              <span>1100 Wien Musterstraße 1</span>
-              <span>Top 2/5</span>
-            </div>
-          </header>
-          <div class="dropdown__body">Verfügbar</div>
-        </div>
-        <div class="dropdown">
-          <header class="dropdown__head" data-top-id="102">
-            <div class="dropdown__title">
-              <span>4 Zimmer | 90 m² | monatliche Kosten: € 1.400,00</span>
-              <span>1100 Wien Musterstraße 1</span>
-              <span>Top 3/5</span>
-            </div>
-          </header>
-          <div class="dropdown__body">Reserviert</div>
-        </div>
-        <div class="dropdown">
-          <header class="dropdown__head" data-top-id="103">
-            <div class="dropdown__title">
-              <span>3 Zimmer | 80 m² | monatliche Kosten: € 1.100,00</span>
-              <span>1100 Wien Musterstraße 1</span>
-              <span>Top 4/5</span>
-            </div>
-          </header>
-          <div class="dropdown__body">Nicht verfügbar</div>
-        </div>
-        """
-
-        with (
-            patch(
-                "monitor._request",
-                side_effect=[
-                    search_page.encode("utf-8"),
-                    project_page.encode("utf-8"),
-                ],
-            ) as request,
-            patch("monitor.time.sleep"),
-        ):
-            offers = fetch_source(
-                source,
-                {
-                    "locations": ["Wien"],
-                    "min_rooms": 3,
-                    "max_monthly_cost": 1500,
-                },
-            )
-
-        self.assertEqual(len(offers), 1)
-        self.assertEqual(offers[0].title, "1100 Wien Musterstraße 1 – Top 2/5")
-        self.assertEqual(offers[0].area_m2, 82)
-        self.assertEqual(offers[0].rooms, 3)
-        self.assertEqual(offers[0].monthly_cost, 1200)
-        self.assertIn("topId=101", offers[0].url)
-        self.assertTrue(matches_filters(offers[0], {
-            "locations": ["Wien"],
-            "min_rooms": 3,
-            "max_monthly_cost": 1500,
-        }))
-        search_query = parse_qs(urlsplit(request.call_args_list[0].args[0]).query)
-        self.assertEqual(search_query["city"], ["Wien"])
-        self.assertEqual(search_query["rechtsform"], ["miete"])
-        self.assertEqual(search_query["rooms"], ["3+4"])
-        self.assertEqual(search_query["rent"], ["1500"])
 
     def test_lebenswert_posts_apartment_rental_filters(self) -> None:
         source = {
@@ -1232,6 +1152,57 @@ class FilterAndNotificationTests(unittest.TestCase):
             self.assertIn("GESIBA: 1 passende Angebote gefunden", output.getvalue())
             send_telegram.assert_called_once()
 
+    def test_access_denied_source_is_skipped_and_later_sources_continue(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state_path = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {},
+                        "sources": [
+                            {
+                                "id": "blocked",
+                                "name": "Blockierte Quelle",
+                                "url": "https://example.test",
+                            },
+                            {"id": "gesiba", "name": "GESIBA", "url": "https://example.test"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state_path.write_text(
+                json.dumps(
+                    {"__initialized__": datetime.now(timezone.utc).isoformat()}
+                ),
+                encoding="utf-8",
+            )
+
+            def fetch_source_for_test(source, filters):
+                if source["id"] == "blocked":
+                    raise SourceAccessDeniedError("HTTP 403 beim Abruf der Quelle")
+                return [self.offer]
+
+            output = StringIO()
+            with (
+                patch.dict(
+                    "os.environ",
+                    {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "123"},
+                ),
+                patch("monitor.is_operating_time", return_value=True),
+                patch("monitor.fetch_source", side_effect=fetch_source_for_test),
+                patch("monitor.send_telegram") as send_telegram,
+                patch("monitor.time.sleep"),
+                redirect_stdout(output),
+            ):
+                run(config, state_path)
+
+            self.assertIn("Blockierte Quelle: Zugriff verweigert", output.getvalue())
+            self.assertIn("GESIBA: 1 passende Angebote gefunden", output.getvalue())
+            send_telegram.assert_called_once()
+
     def test_chat_id_list_is_deduplicated_and_keeps_legacy_single_id(self) -> None:
         self.assertEqual(
             parse_telegram_chat_ids("123, 456\n123;789"),
@@ -1279,6 +1250,21 @@ class FilterAndNotificationTests(unittest.TestCase):
         )
         with patch("monitor.urlopen", side_effect=timeout_response):
             with self.assertRaisesRegex(SourceTimeoutError, "HTTP 504"):
+                _request("https://example.test")
+
+    def test_provider_http_403_raises_source_access_denied_error(self) -> None:
+        denied_response = HTTPError(
+            "https://example.test",
+            403,
+            "Forbidden",
+            None,
+            BytesIO(b""),
+        )
+        with patch("monitor.urlopen", side_effect=denied_response):
+            with self.assertRaisesRegex(
+                SourceAccessDeniedError,
+                "HTTP 403 beim Abruf von https://example.test",
+            ):
                 _request("https://example.test")
 
     def test_telegram_request_declares_json_content_type(self) -> None:

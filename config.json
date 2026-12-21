@@ -37,13 +37,6 @@
       "note": "Öffentliche Sofort-Wohnen-Liste; Monatsentgelt und Objektdaten werden von den Angebotsseiten gelesen."
     },
     {
-      "id": "nhg",
-      "name": "NHG",
-      "url": "https://www.nhg.at/angebot/",
-      "enabled": true,
-      "note": "Die Suche wird nach Ort, Miete, Zimmern und Monatsentgelt gefiltert; reservierte Einheiten werden ausgeschlossen."
-    },
-    {
       "id": "lebenswert",
       "name": "Lebenswert Wohnen",
       "url": "https://www.lebenswert-wohnen.at/suche",
