@@ -143,5 +143,8 @@ geladen; eine gemeinsame Rate-Begrenzung hält mindestens 1,5 Sekunden Abstand
 zwischen den Startzeitpunkten der Anbieter-HTTP-Anfragen. ÖSW erlaubt pro Abruf
 nur eine Zimmeranzahl; der Monitor fragt deshalb 3 und 4 Zimmer einzeln ab. Bei
 Quellen mit Zimmer-Spannen wird die Spanne angezeigt und ein Treffer gewertet,
-wenn sie die Zimmer-Untergrenze erfüllt. Bei Änderungen am HTML-Markup müssen
-die Parser in `monitor.py` angepasst werden.
+wenn sie die Zimmer-Untergrenze erfüllt. Bei einem HTTP-Timeout wird die
+betroffene Quelle protokolliert und für diesen Lauf übersprungen; die übrigen
+Quellen werden weiter abgefragt. Andere Abruffehler bleiben sichtbar und
+brechen den Lauf ab. Bei Änderungen am HTML-Markup müssen die Parser in
+`monitor.py` angepasst werden.

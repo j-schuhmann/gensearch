@@ -16,6 +16,7 @@ from unittest.mock import patch
 from monitor import (
     Offer,
     RequestRateLimiter,
+    SourceTimeoutError,
     _request,
     _fetch_changed_wohnenat_units,
     _fetch_wohnenat_units,
@@ -954,6 +955,55 @@ class FilterAndNotificationTests(unittest.TestCase):
             saved_state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertIn(unmatched_offer.offer_id, saved_state)
 
+    def test_timed_out_source_is_skipped_and_later_sources_continue(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state_path = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {},
+                        "sources": [
+                            {"id": "heimbau", "name": "Heimbau", "url": "https://example.test"},
+                            {"id": "bwsg", "name": "BWSG", "url": "https://example.test"},
+                            {"id": "gesiba", "name": "GESIBA", "url": "https://example.test"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state_path.write_text(
+                json.dumps(
+                    {"__initialized__": datetime.now(timezone.utc).isoformat()}
+                ),
+                encoding="utf-8",
+            )
+
+            def fetch_source_for_test(source, filters):
+                if source["id"] == "bwsg":
+                    raise SourceTimeoutError("The read operation timed out")
+                if source["id"] == "gesiba":
+                    return [self.offer]
+                return []
+
+            output = StringIO()
+            with (
+                patch.dict(
+                    "os.environ",
+                    {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "123"},
+                ),
+                patch("monitor.is_operating_time", return_value=True),
+                patch("monitor.fetch_source", side_effect=fetch_source_for_test),
+                patch("monitor.send_telegram") as send_telegram,
+                redirect_stdout(output),
+            ):
+                run(config, state_path)
+
+            self.assertIn("BWSG: Zeitüberschreitung", output.getvalue())
+            self.assertIn("GESIBA: 1 passende Angebote gefunden", output.getvalue())
+            send_telegram.assert_called_once()
+
     def test_source_fetches_run_in_parallel_with_two_worker_cap(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1053,6 +1103,18 @@ class FilterAndNotificationTests(unittest.TestCase):
                     b"{}",
                     error_context="Telegram API",
                 )
+
+    def test_provider_request_timeout_raises_source_timeout_error(self) -> None:
+        for error in (
+            TimeoutError("The read operation timed out"),
+            URLError(TimeoutError("The read operation timed out")),
+        ):
+            with patch("monitor.urlopen", side_effect=error):
+                with self.assertRaisesRegex(
+                    SourceTimeoutError,
+                    "The read operation timed out",
+                ):
+                    _request("https://example.test")
 
     def test_telegram_request_declares_json_content_type(self) -> None:
         captured = {}

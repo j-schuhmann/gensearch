@@ -8,6 +8,7 @@ import calendar
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
+import errno
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -54,6 +55,10 @@ class TelegramConnectionError(RuntimeError):
     pass
 
 
+class SourceTimeoutError(RuntimeError):
+    pass
+
+
 class RequestRateLimiter:
     def __init__(self, min_interval: float) -> None:
         self._min_interval = min_interval
@@ -73,6 +78,18 @@ _ACTIVE_REQUEST_RATE_LIMITER: ContextVar[RequestRateLimiter | None] = ContextVar
     default=None,
 )
 _DEFAULT_REQUEST_RATE_LIMITER = RequestRateLimiter(MIN_REQUEST_INTERVAL_SECONDS)
+
+
+def _is_timeout_reason(reason: object) -> bool:
+    if isinstance(reason, TimeoutError):
+        return True
+    if isinstance(reason, OSError):
+        if reason.errno == errno.ETIMEDOUT:
+            return True
+        reason = str(reason)
+    return isinstance(reason, str) and (
+        "timed out" in reason.casefold() or "timeout" in reason.casefold()
+    )
 
 
 @contextmanager
@@ -867,6 +884,10 @@ def _request(
         with response_context as response:
             return response.read()
     except HTTPError as exc:
+        if error_context != "Telegram API" and exc.code in {408, 504}:
+            raise SourceTimeoutError(
+                f"HTTP {exc.code} beim Abruf von {error_context or url}"
+            ) from exc
         if error_context == "Telegram API":
             try:
                 error_payload = json.loads(exc.read().decode("utf-8"))
@@ -889,6 +910,8 @@ def _request(
             (ConnectionError, TimeoutError),
         ):
             raise TelegramConnectionError(message) from exc
+        if _is_timeout_reason(reason):
+            raise SourceTimeoutError(message) from exc
         raise RuntimeError(message) from None
 
 
@@ -1721,7 +1744,17 @@ def run(
         while pending:
             source_index = min(pending)
             source, source_started, future = pending.pop(source_index)
-            offers, fetch_elapsed = future.result()
+            try:
+                offers, fetch_elapsed = future.result()
+            except SourceTimeoutError as exc:
+                elapsed = time.monotonic() - source_started
+                print(
+                    f"{source['name']}: Zeitüberschreitung nach {elapsed:.1f}s; "
+                    f"Quelle wird übersprungen: {exc}",
+                    flush=True,
+                )
+                submit_next_source()
+                continue
             submit_next_source()
 
             if state_changed and not dry_run:
@@ -1729,13 +1762,24 @@ def run(
                 state_changed = False
             if source["id"] == "wohnenat":
                 detail_fetch_started = time.monotonic()
-                with _using_request_rate_limiter(rate_limiter):
-                    offers = _fetch_changed_wohnenat_units(
-                        offers,
-                        state,
-                        dry_run,
-                        notify_existing,
+                previous_state = state.copy()
+                try:
+                    with _using_request_rate_limiter(rate_limiter):
+                        offers = _fetch_changed_wohnenat_units(
+                            offers,
+                            state,
+                            dry_run,
+                            notify_existing,
+                        )
+                except SourceTimeoutError as exc:
+                    state = previous_state
+                    elapsed = time.monotonic() - source_started
+                    print(
+                        f"{source['name']}: Zeitüberschreitung nach "
+                        f"{elapsed:.1f}s; Quelle wird übersprungen: {exc}",
+                        flush=True,
                     )
+                    continue
                 fetch_elapsed += time.monotonic() - detail_fetch_started
             print(
                 f"{source['name']}: Abrufzeit {fetch_elapsed:.1f}s",
