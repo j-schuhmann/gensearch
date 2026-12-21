@@ -138,9 +138,10 @@ Seitenaufruf und dessen öffentliche AJAX-Navigation abgerufen. Dabei werden
 höchstens zwei Ergebnisseiten gelesen; weitere Ergebnisseiten bleiben
 unberücksichtigt. Die Seite stellt keinen stabilen Einzel-Link pro Wohnung
 bereit; die Telegram-Nachricht verlinkt deshalb auf die Angebotsliste und nennt
-Adresse und Objektdaten. Zwischen SOZIALBAU-Aufrufen sowie zwischen den übrigen
-Anbietern liegen mindestens 1,5 Sekunden. ÖSW erlaubt pro Abruf nur eine
-Zimmeranzahl; der Monitor fragt deshalb 3 und 4 Zimmer einzeln ab. Bei Quellen
-mit Zimmer-Spannen wird die Spanne angezeigt und ein Treffer gewertet, wenn sie
-die Zimmer-Untergrenze erfüllt. Bei Änderungen am HTML-Markup müssen die Parser
-in `monitor.py` angepasst werden.
+Adresse und Objektdaten. Anbieter werden mit höchstens zwei parallelen Abrufen
+geladen; eine gemeinsame Rate-Begrenzung hält mindestens 1,5 Sekunden Abstand
+zwischen den Startzeitpunkten der Anbieter-HTTP-Anfragen. ÖSW erlaubt pro Abruf
+nur eine Zimmeranzahl; der Monitor fragt deshalb 3 und 4 Zimmer einzeln ab. Bei
+Quellen mit Zimmer-Spannen wird die Spanne angezeigt und ein Treffer gewertet,
+wenn sie die Zimmer-Untergrenze erfüllt. Bei Änderungen am HTML-Markup müssen
+die Parser in `monitor.py` angepasst werden.

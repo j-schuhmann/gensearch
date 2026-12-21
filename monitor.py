@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import argparse
 import calendar
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -13,11 +16,12 @@ import os
 from pathlib import Path
 import re
 import sys
+from threading import Lock
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Generator
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
@@ -36,6 +40,7 @@ USER_AGENT = (
 REQUEST_TIMEOUT_SECONDS = 5
 BWSG_REQUEST_TIMEOUT_SECONDS = 20
 MIN_REQUEST_INTERVAL_SECONDS = 1.5
+MAX_PARALLEL_SOURCE_FETCHES = 2
 MAX_SOZIALBAU_PAGES = 2
 MAX_STATE_AGE_DAYS = 180
 MAX_STATE_ENTRIES = 10_000
@@ -47,6 +52,38 @@ TELEGRAM_RETRY_BACKOFF_SECONDS = 1.0
 
 class TelegramConnectionError(RuntimeError):
     pass
+
+
+class RequestRateLimiter:
+    def __init__(self, min_interval: float) -> None:
+        self._min_interval = min_interval
+        self._next_request_at = 0.0
+        self._lock = Lock()
+
+    def wait(self) -> None:
+        with self._lock:
+            delay = self._next_request_at - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            self._next_request_at = time.monotonic() + self._min_interval
+
+
+_ACTIVE_REQUEST_RATE_LIMITER: ContextVar[RequestRateLimiter | None] = ContextVar(
+    "active_request_rate_limiter",
+    default=None,
+)
+_DEFAULT_REQUEST_RATE_LIMITER = RequestRateLimiter(MIN_REQUEST_INTERVAL_SECONDS)
+
+
+@contextmanager
+def _using_request_rate_limiter(
+    limiter: RequestRateLimiter,
+) -> Generator[None, None, None]:
+    token = _ACTIVE_REQUEST_RATE_LIMITER.set(limiter)
+    try:
+        yield
+    finally:
+        _ACTIVE_REQUEST_RATE_LIMITER.reset(token)
 
 
 OFFER_LINKS = {
@@ -818,6 +855,9 @@ def _request(
         headers=headers,
         method="POST" if data is not None else "GET",
     )
+    rate_limiter = _ACTIVE_REQUEST_RATE_LIMITER.get()
+    if rate_limiter is not None:
+        rate_limiter.wait()
     try:
         response_context = (
             opener.open(request, timeout=timeout_seconds)
@@ -856,6 +896,17 @@ def fetch_source(
     source: dict[str, Any],
     filters: dict[str, Any] | None = None,
 ) -> list[Offer]:
+    limiter = _ACTIVE_REQUEST_RATE_LIMITER.get()
+    if limiter is None:
+        with _using_request_rate_limiter(_DEFAULT_REQUEST_RATE_LIMITER):
+            return _fetch_source(source, filters)
+    return _fetch_source(source, filters)
+
+
+def _fetch_source(
+    source: dict[str, Any],
+    filters: dict[str, Any] | None = None,
+) -> list[Offer]:
     if source["id"] == "sozialbau":
         return _fetch_sozialbau(source)
     if source["id"] == "oesw":
@@ -874,6 +925,17 @@ def fetch_source(
     page = _request(source["url"], timeout_seconds=timeout_seconds)
     text = page.decode("utf-8", errors="replace")
     return parse_offers(source, source["url"], text)
+
+
+def _fetch_source_with_rate_limiter(
+    source: dict[str, Any],
+    filters: dict[str, Any],
+    limiter: RequestRateLimiter,
+) -> tuple[list[Offer], float]:
+    started_at = time.monotonic()
+    with _using_request_rate_limiter(limiter):
+        offers = fetch_source(source, filters)
+    return offers, time.monotonic() - started_at
 
 
 def _decode_arwag_response(payload: bytes, endpoint: str) -> dict[str, Any]:
@@ -1007,8 +1069,6 @@ def _fetch_arwag(
             "filter_zip": [],
         }
         context_json = json.dumps(context, separators=(",", ":"))
-        if requests_made:
-            time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
         load_url = urljoin(page_url, "/immobiliensuche/lazylist/load/Realties")
         load_payload = _request(
             f"{load_url}?{urlencode({'context': context_json, 'ids': '[]'})}",
@@ -1046,7 +1106,6 @@ def _fetch_arwag(
             listing_ids.append(str(listing_id))
             view_tokens.append(view_token)
 
-        time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
         view_url = urljoin(page_url, "/immobiliensuche/lazylist/view/Realties")
         view_tokens_json = json.dumps(view_tokens, separators=(",", ":"))
         view_query = urlencode(
@@ -1128,7 +1187,6 @@ def _fetch_oevw(
         "available_immediately": "1",
         "only_new": "",
     }
-    time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
     response = _request(
         urljoin(page_url, "/suche/filter"),
         data=json.dumps(site_filters).encode("utf-8"),
@@ -1323,7 +1381,6 @@ def _fetch_changed_wohnenat_units(
             if key != state_key:
                 del state[key]
         state[state_key] = datetime.now(timezone.utc).isoformat()
-        time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
         offers.extend(_fetch_wohnenat_units(project))
     state[baseline_key] = datetime.now(timezone.utc).isoformat()
     return offers
@@ -1338,9 +1395,7 @@ def _fetch_oesw(source: dict[str, Any]) -> list[Offer]:
     ]
     offers: list[Offer] = []
     seen_offer_ids: set[str] = set()
-    for index, room_count in enumerate((3, 4)):
-        if index:
-            time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
+    for room_count in (3, 4):
         request_url = urlunsplit(
             page_url._replace(
                 query=urlencode(base_parameters + [("rooms", str(room_count))]),
@@ -1447,7 +1502,6 @@ def _fetch_sozialbau(source: dict[str, Any]) -> list[Offer]:
             raise RuntimeError("SOZIALBAU: Angebotsliste oder ViewState fehlt")
         return update.text, new_state
 
-    time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
     page, view_state = request_update(component_id, "menuform", view_state)
     offers: list[Offer] = []
     seen_pages: set[str] = set()
@@ -1463,7 +1517,6 @@ def _fetch_sozialbau(source: dict[str, Any]) -> list[Offer]:
         next_action = _sozialbau_next_page_action(page)
         if next_action is None:
             return offers
-        time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
         page, view_state = request_update(next_action, "f1", view_state)
     return offers
 
@@ -1625,86 +1678,124 @@ def run(
             "(TELEGRAM_CHAT_ID wird als Einzel-Empfänger weiterhin unterstützt)"
         )
 
-    last_request = 0.0
     last_telegram_send: dict[str, float] = {}
     state_changed = False
+    enabled_sources = []
     for source in config["sources"]:
-        if state_changed and not dry_run:
-            _save_state(state_path, state)
-            state_changed = False
         if not source.get("enabled", True):
             print(f"Übersprungen: {source['name']} — {source.get('note', 'deaktiviert')}")
-            continue
-        source_started = time.monotonic()
-        wait = MIN_REQUEST_INTERVAL_SECONDS - (time.monotonic() - last_request)
-        if last_request and wait > 0:
-            time.sleep(wait)
-        fetch_started = time.monotonic()
-        offers = fetch_source(source, filters)
-        if source["id"] == "wohnenat":
-            offers = _fetch_changed_wohnenat_units(
-                offers,
-                state,
-                dry_run,
-                notify_existing,
+        else:
+            enabled_sources.append(source)
+
+    source_iterator = iter(enumerate(enabled_sources))
+    rate_limiter = RequestRateLimiter(MIN_REQUEST_INTERVAL_SECONDS)
+    pending: dict[
+        int,
+        tuple[
+            dict[str, Any],
+            float,
+            Future[tuple[list[Offer], float]],
+        ],
+    ] = {}
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_SOURCE_FETCHES) as executor:
+        def submit_next_source() -> bool:
+            try:
+                source_index, source = next(source_iterator)
+            except StopIteration:
+                return False
+            submitted_at = time.monotonic()
+            future = executor.submit(
+                _fetch_source_with_rate_limiter,
+                source,
+                filters,
+                rate_limiter,
             )
-        print(
-            f"{source['name']}: Abrufzeit "
-            f"{time.monotonic() - fetch_started:.1f}s",
-            flush=True,
-        )
-        last_request = time.monotonic()
-        filter_results = [
-            (offer, matches_filters(offer, filters))
-            for offer in offers
-        ]
-        matching_count = sum(1 for _, matches in filter_results if matches)
-        print(f"{source['name']}: {matching_count} passende Angebote gefunden")
-        for offer, matches in filter_results:
-            if offer.offer_id in state and not notify_existing:
-                continue
-            if initial_run and not dry_run and not notify_existing:
-                if matches:
-                    print(
-                        f"Basiserfassung (keine Erstbenachrichtigung): "
-                        f"{offer.title}"
+            pending[source_index] = (source, submitted_at, future)
+            return True
+
+        for _ in range(MAX_PARALLEL_SOURCE_FETCHES):
+            if not submit_next_source():
+                break
+
+        while pending:
+            source_index = min(pending)
+            source, source_started, future = pending.pop(source_index)
+            offers, fetch_elapsed = future.result()
+            submit_next_source()
+
+            if state_changed and not dry_run:
+                _save_state(state_path, state)
+                state_changed = False
+            if source["id"] == "wohnenat":
+                detail_fetch_started = time.monotonic()
+                with _using_request_rate_limiter(rate_limiter):
+                    offers = _fetch_changed_wohnenat_units(
+                        offers,
+                        state,
+                        dry_run,
+                        notify_existing,
                     )
-            elif matches:
-                message = format_message(offer)
-                if dry_run:
-                    print(f"[Vorschau]\n{message}\n")
-                else:
-                    if token is None:
-                        raise RuntimeError(
-                            "TELEGRAM_BOT_TOKEN muss gesetzt sein"
+                fetch_elapsed += time.monotonic() - detail_fetch_started
+            print(
+                f"{source['name']}: Abrufzeit {fetch_elapsed:.1f}s",
+                flush=True,
+            )
+            filter_results = [
+                (offer, matches_filters(offer, filters))
+                for offer in offers
+            ]
+            matching_count = sum(1 for _, matches in filter_results if matches)
+            print(f"{source['name']}: {matching_count} passende Angebote gefunden")
+            for offer, matches in filter_results:
+                if offer.offer_id in state and not notify_existing:
+                    continue
+                if initial_run and not dry_run and not notify_existing:
+                    if matches:
+                        print(
+                            f"Basiserfassung (keine Erstbenachrichtigung): "
+                            f"{offer.title}"
                         )
-                    for chat_id in chat_ids:
-                        delivery_key = _delivery_state_key(offer.offer_id, chat_id)
-                        if delivery_key in state and not notify_existing:
-                            continue
-                        previous_send = last_telegram_send.get(chat_id)
-                        if previous_send is not None:
-                            wait = MIN_TELEGRAM_CHAT_INTERVAL_SECONDS - (
-                                time.monotonic() - previous_send
+                elif matches:
+                    message = format_message(offer)
+                    if dry_run:
+                        print(f"[Vorschau]\n{message}\n")
+                    else:
+                        if token is None:
+                            raise RuntimeError(
+                                "TELEGRAM_BOT_TOKEN muss gesetzt sein"
                             )
-                            if wait > 0:
-                                time.sleep(wait)
-                        send_telegram(message, token, chat_id)
-                        last_telegram_send[chat_id] = time.monotonic()
-                        state[delivery_key] = datetime.now(timezone.utc).isoformat()
-                        _save_state(state_path, state)
-                        state_changed = False
-                    print(
-                        f"Benachrichtigt an {len(chat_ids)} Empfänger: {offer.title}"
-                    )
-            state[offer.offer_id] = datetime.now(timezone.utc).isoformat()
-            if not dry_run:
-                state_changed = True
-        print(
-            f"{source['name']}: Laufzeit "
-            f"{time.monotonic() - source_started:.1f}s",
-            flush=True,
-        )
+                        for chat_id in chat_ids:
+                            delivery_key = _delivery_state_key(offer.offer_id, chat_id)
+                            if delivery_key in state and not notify_existing:
+                                continue
+                            previous_send = last_telegram_send.get(chat_id)
+                            if previous_send is not None:
+                                delay = MIN_TELEGRAM_CHAT_INTERVAL_SECONDS - (
+                                    time.monotonic() - previous_send
+                                )
+                                if delay > 0:
+                                    time.sleep(delay)
+                            send_telegram(message, token, chat_id)
+                            last_telegram_send[chat_id] = time.monotonic()
+                            state[delivery_key] = datetime.now(timezone.utc).isoformat()
+                            _save_state(state_path, state)
+                            state_changed = False
+                        print(
+                            f"Benachrichtigt an {len(chat_ids)} Empfänger: "
+                            f"{offer.title}"
+                        )
+                state[offer.offer_id] = datetime.now(timezone.utc).isoformat()
+                if not dry_run:
+                    state_changed = True
+            print(
+                f"{source['name']}: Laufzeit "
+                f"{time.monotonic() - source_started:.1f}s",
+                flush=True,
+            )
+            if state_changed and not dry_run:
+                _save_state(state_path, state)
+                state_changed = False
     if dry_run:
         print("Testlauf: Statusdatei und Telegram wurden nicht verändert.")
     else:

@@ -1,20 +1,25 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
+from threading import Barrier, Lock
 from urllib.parse import parse_qs, urlsplit
 from urllib.error import HTTPError, URLError
 from unittest.mock import patch
 
 from monitor import (
     Offer,
+    RequestRateLimiter,
     _request,
     _fetch_changed_wohnenat_units,
     _fetch_wohnenat_units,
+    _using_request_rate_limiter,
     fetch_source,
     format_message,
     is_operating_time,
@@ -925,6 +930,12 @@ class FilterAndNotificationTests(unittest.TestCase):
                 searchable_text="Graz",
                 offer_id="unmatched",
             )
+
+            def fetch_source_for_test(source, filters):
+                if source["id"] == "heimbau":
+                    return [unmatched_offer]
+                raise RuntimeError("source failed")
+
             with (
                 patch.dict(
                     "os.environ",
@@ -933,7 +944,7 @@ class FilterAndNotificationTests(unittest.TestCase):
                 patch("monitor.is_operating_time", return_value=True),
                 patch(
                     "monitor.fetch_source",
-                    side_effect=[[unmatched_offer], RuntimeError("source failed")],
+                    side_effect=fetch_source_for_test,
                 ),
                 patch("monitor.time.sleep"),
             ):
@@ -942,6 +953,80 @@ class FilterAndNotificationTests(unittest.TestCase):
 
             saved_state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertIn(unmatched_offer.offer_id, saved_state)
+
+    def test_source_fetches_run_in_parallel_with_two_worker_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            state_path = root / "state.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "filters": {},
+                        "sources": [
+                            {"id": "heimbau", "name": "Heimbau", "url": "https://example.test"},
+                            {"id": "gesiba", "name": "GESIBA", "url": "https://example.test"},
+                            {"id": "bwsg", "name": "BWSG", "url": "https://example.test"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            first_workers = Barrier(2)
+            active_fetches = 0
+            peak_fetches = 0
+            fetch_lock = Lock()
+
+            def fetch_source_for_test(source, filters):
+                nonlocal active_fetches, peak_fetches
+                with fetch_lock:
+                    active_fetches += 1
+                    peak_fetches = max(peak_fetches, active_fetches)
+                try:
+                    if source["id"] in {"heimbau", "gesiba"}:
+                        first_workers.wait(timeout=2)
+                    return []
+                finally:
+                    with fetch_lock:
+                        active_fetches -= 1
+
+            with (
+                patch("monitor.fetch_source", side_effect=fetch_source_for_test) as fetch,
+                redirect_stdout(StringIO()),
+            ):
+                run(config, state_path, dry_run=True)
+
+            self.assertEqual(fetch.call_count, 3)
+            self.assertEqual(peak_fetches, 2)
+
+    def test_shared_rate_limiter_spaces_parallel_request_starts(self) -> None:
+        limiter = RequestRateLimiter(0.1)
+        request_starts: list[float] = []
+        request_lock = Lock()
+
+        def fake_urlopen(request, timeout):
+            with request_lock:
+                request_starts.append(time.monotonic())
+            return BytesIO(b"ok")
+
+        def make_request(_):
+            with _using_request_rate_limiter(limiter):
+                _request("https://example.test")
+
+        with (
+            patch("monitor.urlopen", side_effect=fake_urlopen),
+            ThreadPoolExecutor(max_workers=3) as executor,
+        ):
+            list(executor.map(make_request, range(3)))
+
+        request_starts.sort()
+        self.assertEqual(len(request_starts), 3)
+        self.assertTrue(
+            all(
+                later - earlier >= 0.05
+                for earlier, later in zip(request_starts, request_starts[1:])
+            )
+        )
 
     def test_chat_id_list_is_deduplicated_and_keeps_legacy_single_id(self) -> None:
         self.assertEqual(
