@@ -17,14 +17,13 @@ zusätzlichen Python-Pakete.
    - `TELEGRAM_CHAT_IDS` — Chat-IDs durch Kommas oder Leerzeichen getrennt,
      zum Beispiel `123456789,987654321`
 4. Unter **Actions** den Workflow aktivieren. Ein manueller Start über
-   **Run workflow** startet den separaten Test-Job auch außerhalb des
-   Zeitfensters. Er sendet **alle aktuell passenden Angebote erneut an alle
+   **Run workflow** führt standardmäßig denselben normalen Poll wie der Cron-Job
+   aus. Nur wenn `notify_existing` ausdrücklich aktiviert wird, startet der
+   Test-Job und sendet **alle aktuell passenden Angebote erneut an alle
    Empfänger**, auch wenn sie schon bekannt sind. Das kann viele Nachrichten
-   erzeugen; nur zum Testen manuell ausführen. Der automatische Cron-Job läuft
-   weiterhin nur werktags im Wiener Zeitfenster und sendet nur neue Angebote.
-   Pushes und Pull Requests starten zusätzlich einen CI-Job mit Unit- und
-   Konfigurationstests; dieser Job fragt keine Anbieter ab und benötigt keine
-   Telegram-Secrets.
+   erzeugen; nur zum Testen aktivieren. Pushes und Pull Requests starten
+   zusätzlich einen CI-Job mit Unit- und Konfigurationstests; dieser Job fragt
+   keine Anbieter ab und benötigt keine Telegram-Secrets.
 5. Filter in `config.json` setzen und committen. `null` bzw. leere Listen
    bedeuten keine Einschränkung. Unterstützt werden `locations`,
    `max_monthly_cost`, `max_purchase_price`, `min_area_m2`, `max_area_m2`,
@@ -81,7 +80,7 @@ kann dennoch zu einer doppelten Nachricht führen.
 
 ## Zeitplan und Kontingent
 
-Der Workflow startet werktags alle zehn Minuten zwischen 05:00 und 18:50 UTC.
+Der Workflow startet werktags alle zehn Minuten zwischen 05:07 und 18:57 UTC.
 `monitor.py` verarbeitet Angebote nur montags bis freitags zwischen 06:00 und
 20:59 Uhr Wiener Ortszeit. Da GitHub-Cron UTC verwendet, läuft der Abruf im
 Winter ungefähr von 06:00 bis 19:50 Uhr und im Sommer von 07:00 bis 20:50 Uhr
@@ -98,6 +97,36 @@ können bereits vorhandene Treffer erneut gemeldet werden.
 Beim ersten erfolgreichen Lauf werden alle bereits vorhandenen Angebote, die
 still den Filtern entsprechen, nur als Ausgangsbestand gespeichert und nicht
 gemeldet. Benachrichtigungen beginnen mit Angeboten, die danach neu erscheinen.
+
+### Optionaler externer Zeitplan mit cron-job.org
+
+cron-job.org kann den Workflow über GitHub's `workflow_dispatch` API starten.
+Der Workflow muss vorher auf `main` veröffentlicht sein. Ohne
+`notify_existing`-Eingabe führt der API-Aufruf einen normalen Poll aus; diese
+Eingabe darf für den regulären Zeitplan nicht auf `true` gesetzt werden.
+
+In cron-job.org einen HTTP-Job mit diesen Werten anlegen:
+
+- Methode: `POST`
+- URL: `https://api.github.com/repos/j-schuhmann/gensearch/actions/workflows/monitor.yml/dispatches`
+- Header `Accept`: `application/vnd.github+json`
+- Header `Authorization`: `Bearer <fine-grained-token>`
+- Header `X-GitHub-Api-Version`: `2026-03-10`
+- Header `Content-Type`: `application/json`
+- Body: `{"ref":"main"}`
+
+Der fine-grained token sollte nur Zugriff auf dieses Repository und die
+Repository-Berechtigung **Actions: write** haben. Den Token nur im
+Authorization-Header als geschützten Wert in cron-job.org speichern, nie in
+einer URL oder im Repository.
+
+Den Zeitplan auf UTC, Montag bis Freitag, Stunden 05 bis 18 und die Minuten
+07, 17, 27, 37, 47 und 57 setzen, damit er dem bisherigen GitHub-Zeitplan
+entspricht. Solange beide Zeitpläne aktiv sind, können doppelte Poll-Läufe
+entstehen; die Concurrency-Einstellung serialisiert sie und der Status-Cache
+verhindert normalerweise doppelte Benachrichtigungen. Nach erfolgreichem Test
+kann der GitHub-`schedule`-Trigger entfernt werden, wenn cron-job.org der einzige
+Zeitplan sein soll.
 
 ## Quellenhinweise
 

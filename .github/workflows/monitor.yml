@@ -5,6 +5,12 @@ on:
     # GitHub cron is UTC. The Python time guard uses Europe/Vienna and handles DST.
     - cron: "7,17,27,37,47,57 5-18 * * 1-5"
   workflow_dispatch:
+    inputs:
+      notify_existing:
+        description: "Resend every currently matching offer to all recipients (test only)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,7 +21,7 @@ concurrency:
 
 jobs:
   poll:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.notify_existing != true)
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
@@ -45,7 +51,7 @@ jobs:
           key: gbv-state-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   test-initial-notification:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.notify_existing == true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
