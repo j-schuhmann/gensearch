@@ -1,10 +1,10 @@
 # Österreichischer GBV-Angebotsmonitor
 
 Ein Python-Monitor fragt öffentliche Angebotslisten von SOZIALBAU, GESIBA,
-Heimbau, BWSG, Wien-Süd, ÖSW, ÖVW, wohnen.at, Siedlungsunion, FRIEDEN und
-ARWAG ab, wendet Filter aus `config.json` an und sendet neu gefundene Treffer
-als Telegram-Direktnachricht mit Link zum Inserat. Er benötigt keine
-zusätzlichen Python-Pakete.
+Heimbau, Bauhilfe, NHG, Lebenswert Wohnen, BWSG, Wien-Süd, ÖSW, ÖVW,
+wohnen.at, Siedlungsunion, FRIEDEN, SGN und ARWAG ab, wendet Filter aus
+`config.json` an und sendet neu gefundene Treffer als Telegram-Direktnachricht
+mit Link zum Inserat. Er benötigt keine zusätzlichen Python-Pakete.
 
 ## Einrichtung
 
@@ -32,8 +32,10 @@ zusätzlichen Python-Pakete.
    `locations` wird nur mit dem extrahierten Angebotsort abgeglichen; Angebote
    ohne erkannten Ort werden bei gesetztem Ortsfilter ausgeschlossen.
    Die Zimmer-Untergrenze ist 3. BWSG, GESIBA und Wien-Süd filtern dies bereits
-   über ihre Such-URLs; Heimbau und SOZIALBAU werden nach den ausgelesenen
-   Zimmerangaben gefiltert.
+   über ihre Such-URLs; Heimbau, Bauhilfe, SOZIALBAU und SGN werden nach den
+   ausgelesenen Zimmerangaben gefiltert. NHG und Lebenswert Wohnen übernehmen
+   Zimmer-, Orts- und Preisgrenzen bereits in der Suche und werden danach
+   nochmals mit den gemeinsamen Filtern geprüft.
    Das maximale Monatsentgelt beträgt für alle Anbieter außer ARWAG 1.500 €;
    Angebote ohne angegebenes Monatsentgelt bleiben dabei berücksichtigt.
    ÖSW wird mit den konfigurierten Filtern für Wohnung, Miete und 80–100 m²
@@ -52,6 +54,12 @@ zusätzlichen Python-Pakete.
    FRIEDEN nutzt die Suchparameter der konfigurierten URL für Mietform,
    Wohnungstyp, Wien, Zimmer, Fläche und Preis. Der monatliche Preis wird aus
    dem Nutzungsentgelt gelesen, nicht aus der zusätzlich angezeigten Kaution.
+   Bauhilfe lädt die Detailseiten der gelisteten Sofort-Wohnungen, um
+   Monatsentgelt, Fläche und Zimmer zu erfassen. NHG lädt die gefilterten
+   Projektseiten und berücksichtigt nur verfügbare, nicht reservierte Tops.
+   Lebenswert Wohnen fragt über die öffentliche Suchmaske Mietwohnungen ab und
+   folgt den Ergebnisseiten. SGN berücksichtigt nur als Miete ausgewiesene
+   Wohnungszeilen, nicht Stellplätze oder Eigentumsangebote.
    ARWAG lädt Wohnangebote ab drei Zimmern sowohl für Miete als auch Mietkauf.
    Für beide Angebotsarten sind eigene Such-URLs in `config.json` hinterlegt.
    Die Mietpreisgrenze wird dort bewusst nicht angewendet; Monatsmieten werden

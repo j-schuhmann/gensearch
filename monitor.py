@@ -38,6 +38,7 @@ REQUEST_TIMEOUT_SECONDS = 5
 BWSG_REQUEST_TIMEOUT_SECONDS = 20
 MIN_REQUEST_INTERVAL_SECONDS = 1.5
 MAX_SOZIALBAU_PAGES = 2
+MAX_LEBENSWERT_PAGES = 20
 MAX_STATE_AGE_DAYS = 180
 MAX_STATE_ENTRIES = 10_000
 STATE_INITIALIZED_KEY = "__initialized__"
@@ -57,6 +58,7 @@ class SourceTimeoutError(RuntimeError):
 OFFER_LINKS = {
     "gesiba": re.compile(r"/immobilien/wohnungen/[^/?#]+", re.IGNORECASE),
     "heimbau": re.compile(r"/wohnung/[^/?#]+", re.IGNORECASE),
+    "bauhilfe": re.compile(r"/archive/wohnungen/[^/?#]+", re.IGNORECASE),
     "bwsg": re.compile(r"/objekt/[^/?#]+", re.IGNORECASE),
     "wiensued": re.compile(r"/object/[^/?#]+", re.IGNORECASE),
     "oesw": re.compile(
@@ -68,6 +70,7 @@ OFFER_LINKS = {
         r"/immobilienangebot/genossenschaftswohnung/[^/?#]+",
         re.IGNORECASE,
     ),
+    "lebenswert": re.compile(r"/objekt/\d+", re.IGNORECASE),
     "siedlungsunion": re.compile(r"/wohnen/sofort/[^/?#]+", re.IGNORECASE),
     "arwag": re.compile(r"/immobilien/[^/?#]+", re.IGNORECASE),
 }
@@ -374,6 +377,12 @@ def _title(anchor: _Node, card_text: str) -> str:
 
 def _should_include(source_id: str, text: str, monthly_cost: float | None) -> bool:
     folded = text.casefold()
+    if source_id == "lebenswert":
+        if not re.search(
+            r"\b(?:miete|mietpreis|mietzins|monatliche\s+(?:kosten|belastung))\b",
+            folded,
+        ):
+            return False
     if source_id == "wiensued" and "sofort verfügbar" not in folded:
         return False
     if source_id == "gesiba":
@@ -386,6 +395,197 @@ def _should_include(source_id: str, text: str, monthly_cost: float | None) -> bo
     if source_id == "bwsg" and any(term in folded for term in COMMERCIAL_TERMS):
         return False
     return True
+
+
+def _parse_bauhilfe_offers(
+    source: dict[str, Any],
+    page_url: str,
+    page: str,
+) -> list[Offer]:
+    parser = _DocumentParser()
+    parser.feed(page)
+    offers: list[Offer] = []
+    seen_urls: set[str] = set()
+    for article in parser.root.descendants():
+        classes = str(article.attrs.get("class") or "").split()
+        if article.tag != "article" or "elementor-post" not in classes:
+            continue
+        card = _clean_text(article.text())
+        anchor = next(
+            (
+                node
+                for node in article.descendants()
+                if node.tag == "a"
+                and node.attrs.get("href")
+                and OFFER_LINKS["bauhilfe"].search(
+                    urlparse(urljoin(page_url, str(node.attrs["href"]))).path
+                )
+                and _clean_text(node.text())
+            ),
+            None,
+        )
+        if anchor is None:
+            anchor = next(
+                (
+                    node
+                    for node in article.descendants()
+                    if node.tag == "a"
+                    and node.attrs.get("href")
+                    and OFFER_LINKS["bauhilfe"].search(
+                        urlparse(urljoin(page_url, str(node.attrs["href"]))).path
+                    )
+                ),
+                None,
+            )
+        if anchor is None:
+            continue
+
+        offer_url = urljoin(page_url, str(anchor.attrs["href"]))
+        if offer_url in seen_urls:
+            continue
+        seen_urls.add(offer_url)
+        title = _clean_text(anchor.text()) or _title(anchor, card)
+        identity = hashlib.sha256(
+            f"{source['id']}|{offer_url}".encode("utf-8")
+        ).hexdigest()
+        offers.append(
+            Offer(
+                source=source["name"],
+                title=title,
+                url=offer_url,
+                location=_extract_location(card),
+                area_m2=None,
+                rooms=_extract_rooms(card),
+                monthly_cost=None,
+                purchase_price=None,
+                offer_id=identity,
+                searchable_text=card,
+            )
+        )
+    return offers
+
+
+def _parse_sgn_offers(
+    source: dict[str, Any],
+    page_url: str,
+    page: str,
+) -> list[Offer]:
+    parser = _DocumentParser()
+    parser.feed(page)
+    offers: list[Offer] = []
+    seen_urls: set[str] = set()
+    for anchor in parser.root.descendants():
+        href = anchor.attrs.get("href") if anchor.tag == "a" else None
+        if not href or not re.search(r"suche/wohnung/id/\d+\.html$", href, re.I):
+            continue
+
+        row = anchor.parent.parent if anchor.parent is not None else None
+        if row is None or row.tag != "tr":
+            continue
+        cells = [
+            child
+            for child in row.children
+            if isinstance(child, _Node) and child.tag in {"td", "th"}
+        ]
+        if not cells or _clean_text(cells[0].text()).casefold() != "wohnung":
+            continue
+
+        row_text = _clean_text(row.text())
+        legal_form = _clean_text(cells[2].text()) if len(cells) > 2 else row_text
+        if "miete" not in legal_form.casefold() or "eigentum" in legal_form.casefold():
+            continue
+
+        object_node = row.parent
+        while object_node is not None:
+            classes = str(object_node.attrs.get("class") or "").split()
+            if object_node.tag == "div" and "object" in classes:
+                break
+            object_node = object_node.parent
+        if object_node is None:
+            raise RuntimeError("SGN: Angebotsadresse in der Ergebnisliste fehlt")
+
+        object_text = _clean_text(object_node.text())
+        address = re.split(
+            r"\b\d+\s+Einheiten?\b|\bObjNr\.",
+            object_text,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip()
+        location = _extract_location(address)
+        unit = _clean_text(cells[1].text()) if len(cells) > 1 else ""
+        if not unit:
+            unit_match = re.search(r"\b(\d+/\S+)", row_text)
+            unit = unit_match.group(1) if unit_match else ""
+
+        offer_url = urljoin("https://www.sgn.at/", href)
+        if offer_url in seen_urls:
+            continue
+        seen_urls.add(offer_url)
+        room_match = re.search(r"\b(\d[\d.,]*)\s*Zi(?:\.|\b)", row_text, re.I)
+        rooms = (
+            _parse_number(room_match.group(1))
+            if room_match is not None
+            else _extract_rooms(row_text)
+        )
+        title_address = address
+        if location:
+            title_address = _clean_text(address.replace(location, "", 1)).strip(", ")
+        title = f"{title_address} – Top {unit}" if unit else title_address
+        offers.append(
+            Offer(
+                source=source["name"],
+                title=title or "Wohnung",
+                url=offer_url,
+                location=location,
+                area_m2=_extract_area(row_text),
+                rooms=rooms,
+                monthly_cost=_extract_cost(row_text),
+                purchase_price=None,
+                offer_id=hashlib.sha256(
+                    f"{source['id']}|{offer_url}".encode("utf-8")
+                ).hexdigest(),
+                searchable_text=f"{address} {row_text}",
+            )
+        )
+    return offers
+
+
+def _lebenswert_title(anchor: _Node, card: str) -> str:
+    current: _Node | None = anchor
+    for _ in range(5):
+        if current is None:
+            break
+        classes = str(current.attrs.get("class") or "").split()
+        if "realty-wrapper" in classes:
+            headline = next(
+                (node for node in current.descendants() if node.tag == "h3"),
+                None,
+            )
+            if headline is not None and _clean_text(headline.text()):
+                return _clean_text(headline.text())
+        current = current.parent
+    return _title(anchor, card)
+
+
+def _lebenswert_location(anchor: _Node, card: str) -> str | None:
+    current: _Node | None = anchor
+    for _ in range(5):
+        if current is None:
+            break
+        classes = str(current.attrs.get("class") or "").split()
+        if "realty-wrapper" in classes:
+            location_node = next(
+                (
+                    node
+                    for node in current.descendants()
+                    if "zip-city" in str(node.attrs.get("class") or "").split()
+                ),
+                None,
+            )
+            if location_node is not None:
+                return _clean_text(location_node.text()) or None
+        current = current.parent
+    return _extract_location(card)
 
 
 def _extract_prices(text: str) -> tuple[float | None, float | None]:
@@ -532,6 +732,10 @@ def parse_offers(
     source_id = source["id"]
     if source_id == "sozialbau":
         return _parse_sozialbau_offers(source, page_url, page)
+    if source_id == "bauhilfe":
+        return _parse_bauhilfe_offers(source, page_url, page)
+    if source_id == "sgn":
+        return _parse_sgn_offers(source, page_url, page)
     if source_id == "frieden":
         return _parse_frieden_offers(source, page_url, page)
 
@@ -594,6 +798,8 @@ def parse_offers(
                 title = _title(node, card)
         else:
             title = _title(node, card)
+        if source_id == "lebenswert":
+            title = _lebenswert_title(node, card)
         area = _extract_area(card)
         if source_id == "oesw" and room_count is not None:
             rooms = room_count
@@ -612,8 +818,12 @@ def parse_offers(
             ) or _extract_location(card)
         elif source_id == "siedlungsunion":
             location = _extract_siedlungsunion_location(card)
+        elif source_id == "lebenswert":
+            location = _lebenswert_location(node, card)
         else:
             location = _extract_location(card)
+        if source_id == "lebenswert" and purchase_price is not None:
+            continue
         identity = "|".join(
             (
                 absolute_url,
@@ -885,6 +1095,14 @@ def fetch_source(
 ) -> list[Offer]:
     if source["id"] == "sozialbau":
         return _fetch_sozialbau(source)
+    if source["id"] == "bauhilfe":
+        return _fetch_bauhilfe(source)
+    if source["id"] == "nhg":
+        return _fetch_nhg(source, filters or {})
+    if source["id"] == "lebenswert":
+        return _fetch_lebenswert(source, filters or {})
+    if source["id"] == "sgn":
+        return _fetch_sgn(source)
     if source["id"] == "oesw":
         return _fetch_oesw(source)
     if source["id"] == "oevw":
@@ -901,6 +1119,413 @@ def fetch_source(
     page = _request(source["url"], timeout_seconds=timeout_seconds)
     text = page.decode("utf-8", errors="replace")
     return parse_offers(source, source["url"], text)
+
+
+def _request_after_pause(
+    url: str,
+    data: bytes | None = None,
+    error_context: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> bytes:
+    time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
+    return _request(
+        url,
+        data=data,
+        error_context=error_context,
+        extra_headers=extra_headers,
+    )
+
+
+def _nhg_search_url(
+    source_url: str,
+    location: str | None,
+    filters: dict[str, Any],
+) -> str:
+    parsed = urlsplit(source_url)
+    parameters = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key not in {"city", "rechtsform", "rooms", "rent"}
+    ]
+    if location:
+        city = re.sub(r"^\d{4}\s+", "", str(location)).strip()
+        parameters.append(("city", city))
+    parameters.append(("rechtsform", "miete"))
+    minimum_rooms = filters.get("min_rooms")
+    if minimum_rooms is not None:
+        first_room = max(1, int(float(minimum_rooms)))
+        room_options = [str(room) for room in range(first_room, 4)]
+        if first_room <= 4:
+            room_options.append("4")
+        if room_options:
+            parameters.append(("rooms", "+".join(room_options)))
+    maximum_cost = filters.get("max_monthly_cost")
+    if maximum_cost is not None:
+        parameters.append(("rent", str(int(float(maximum_cost)))))
+    return urlunsplit(parsed._replace(query=urlencode(parameters), fragment=""))
+
+
+def _nhg_projects(
+    page_url: str,
+    page: str,
+    locations: list[Any],
+) -> list[tuple[str, str, str | None]]:
+    parser = _DocumentParser()
+    parser.feed(page)
+    projects: list[tuple[str, str, str | None]] = []
+    seen: set[str] = set()
+    for anchor in parser.root.descendants():
+        href = anchor.attrs.get("href") if anchor.tag == "a" else None
+        if not href or "/Projekte/Details/" not in str(href):
+            continue
+        project_url = urljoin(page_url, str(href))
+        query = dict(parse_qsl(urlsplit(project_url).query))
+        project_id = query.get("id")
+        if not project_id or project_id in seen:
+            continue
+        card = _clean_text(anchor.parent.text()) if anchor.parent else ""
+        location = _extract_location(card)
+        if locations and location and not any(
+            re.search(
+                rf"(?<!\w){re.escape(str(requested).casefold())}(?!\w)",
+                location.casefold(),
+            )
+            for requested in locations
+        ):
+            continue
+        seen.add(project_id)
+        projects.append((project_url, project_id, location))
+    return projects
+
+
+def _parse_nhg_project_offers(
+    source: dict[str, Any],
+    project_url: str,
+    project_id: str,
+    project_location: str | None,
+    page: str,
+) -> list[Offer]:
+    parser = _DocumentParser()
+    parser.feed(page)
+    offers: list[Offer] = []
+    for header in parser.root.descendants():
+        classes = str(header.attrs.get("class") or "").split()
+        top_id = header.attrs.get("data-top-id") if header.tag == "header" else None
+        if "dropdown__head" not in classes or not top_id:
+            continue
+
+        dropdown = header.parent
+        if dropdown is None or "dropdown" not in str(
+            dropdown.attrs.get("class") or ""
+        ).split():
+            raise RuntimeError(f"NHG: Status für Top {top_id} nicht lesbar")
+        body = next(
+            (
+                node
+                for node in dropdown.descendants()
+                if "dropdown__body" in str(node.attrs.get("class") or "").split()
+            ),
+            None,
+        )
+        if body is None:
+            raise RuntimeError(f"NHG: Status für Top {top_id} fehlt")
+        status = _clean_text(body.text()).casefold()
+        if (
+            "reserviert" in status
+            or re.search(r"\bnicht\s+verfügbar\b", status)
+            or "verfügbar" not in status
+        ):
+            continue
+
+        title_node = next(
+            (
+                node
+                for node in header.descendants()
+                if "dropdown__title" in str(node.attrs.get("class") or "").split()
+            ),
+            None,
+        )
+        if title_node is None:
+            raise RuntimeError(f"NHG: Objektdaten für Top {top_id} fehlen")
+        parts = [
+            _clean_text(child.text())
+            for child in title_node.children
+            if isinstance(child, _Node) and _clean_text(child.text())
+        ]
+        details = parts[0] if parts else _clean_text(title_node.text())
+        address = parts[1] if len(parts) > 1 else ""
+        top_name = parts[2] if len(parts) > 2 else f"Top {top_id}"
+        title = _clean_text(f"{address} – {top_name}") if address else top_name
+        query = [
+            (key, value)
+            for key, value in parse_qsl(
+                urlsplit(project_url).query,
+                keep_blank_values=True,
+            )
+            if key != "topId"
+        ]
+        query.append(("topId", str(top_id)))
+        offer_url = urlunsplit(
+            urlsplit(project_url)._replace(query=urlencode(query), fragment="")
+        )
+        offers.append(
+            Offer(
+                source=source["name"],
+                title=title,
+                url=offer_url,
+                location=_extract_location(address) or project_location,
+                area_m2=_extract_area(details),
+                rooms=_extract_rooms(details),
+                monthly_cost=_extract_cost(details),
+                purchase_price=None,
+                offer_id=hashlib.sha256(
+                    f"{source['id']}|{project_id}|{top_id}".encode("utf-8")
+                ).hexdigest(),
+                searchable_text=f"{details} {address} {status}",
+            )
+        )
+    return offers
+
+
+def _fetch_nhg(
+    source: dict[str, Any],
+    filters: dict[str, Any],
+) -> list[Offer]:
+    locations = filters.get("locations", [])
+    search_locations: list[Any] = list(locations) if locations else [None]
+    projects: list[tuple[str, str, str | None]] = []
+    seen_projects: set[str] = set()
+    requests_made = 0
+    for location in search_locations:
+        if requests_made:
+            time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
+        search_url = _nhg_search_url(source["url"], location, filters)
+        page = _request(search_url, error_context="NHG-Suche").decode(
+            "utf-8", errors="replace"
+        )
+        requests_made += 1
+        for project in _nhg_projects(search_url, page, locations):
+            if project[1] not in seen_projects:
+                seen_projects.add(project[1])
+                projects.append(project)
+
+    offers: list[Offer] = []
+    for project_url, project_id, project_location in projects:
+        if requests_made:
+            time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
+        page = _request(
+            project_url,
+            error_context=f"NHG-Projekt {project_id}",
+        ).decode("utf-8", errors="replace")
+        requests_made += 1
+        offers.extend(
+            _parse_nhg_project_offers(
+                source,
+                project_url,
+                project_id,
+                project_location,
+                page,
+            )
+        )
+    return offers
+
+
+def _lebenswert_form_value(
+    parser: _DocumentParser,
+    name: str,
+    desired_label: str | None = None,
+) -> str | None:
+    for select in parser.root.descendants():
+        if select.tag != "select" or select.attrs.get("name") != name:
+            continue
+        for option in select.descendants():
+            if option.tag != "option" or not option.attrs.get("value"):
+                continue
+            label = _clean_text(option.text())
+            if desired_label is None or label.casefold() == desired_label.casefold():
+                return str(option.attrs["value"])
+    return None
+
+
+def _lebenswert_result_pages(first_url: str, first_page: str) -> list[tuple[str, str]]:
+    pages = [(first_url, first_page)]
+    seen = {first_url}
+    next_url = first_url
+    next_page = first_page
+    for _ in range(MAX_LEBENSWERT_PAGES - 1):
+        parser = _DocumentParser()
+        parser.feed(next_page)
+        page_path = urlsplit(next_url).path.rstrip("/")
+        candidate = None
+        for anchor in parser.root.descendants():
+            href = anchor.attrs.get("href") if anchor.tag == "a" else None
+            if not href:
+                continue
+            absolute_url = urljoin(next_url, str(href))
+            parsed = urlsplit(absolute_url)
+            if (
+                parsed.path.rstrip("/") == page_path
+                and "from" in dict(parse_qsl(parsed.query))
+                and absolute_url not in seen
+            ):
+                candidate = absolute_url
+                break
+        if candidate is None:
+            break
+        page = _request_after_pause(
+            candidate,
+            error_context="Lebenswert-Wohnungssuche",
+        ).decode("utf-8", errors="replace")
+        seen.add(candidate)
+        pages.append((candidate, page))
+        next_url, next_page = candidate, page
+    return pages
+
+
+def _fetch_lebenswert(
+    source: dict[str, Any],
+    filters: dict[str, Any],
+) -> list[Offer]:
+    search_page = _request(source["url"], error_context="Lebenswert-Suchformular")
+    parser = _DocumentParser()
+    parser.feed(search_page.decode("utf-8", errors="replace"))
+    form = next(
+        (
+            node
+            for node in parser.root.descendants()
+            if node.tag == "form"
+            and "/search/" in str(node.attrs.get("action") or "")
+        ),
+        None,
+    )
+    if form is None:
+        raise RuntimeError("Lebenswert: Suchformular nicht gefunden")
+
+    action = urljoin(source["url"], str(form.attrs["action"]))
+    apartment_type = _lebenswert_form_value(
+        parser,
+        "f[all][realty_type][]",
+        "Wohnung",
+    )
+    if apartment_type is None:
+        raise RuntimeError("Lebenswert: Wohnungsfilter nicht gefunden")
+
+    form_values = [
+        ("f[all][marketing_type]", "rent"),
+        ("f[all][realty_type][]", apartment_type),
+    ]
+    maximum_cost = filters.get("max_monthly_cost")
+    if maximum_cost is not None:
+        form_values.append(("f[all][price][max]", str(int(float(maximum_cost)))))
+    minimum_rooms = filters.get("min_rooms")
+    if minimum_rooms is not None:
+        form_values.append(("f[all][rooms][min]", str(int(float(minimum_rooms)))))
+    for key in ("min_area_m2", "max_area_m2"):
+        if filters.get(key) is not None:
+            bound = "min" if key == "min_area_m2" else "max"
+            form_values.append(
+                (f"f[all][living_area][{bound}]", str(int(float(filters[key]))))
+            )
+
+    locations = filters.get("locations", [])
+    state_value = None
+    if len(locations) == 1:
+        requested_location = re.sub(r"^\d{4}\s+", "", str(locations[0])).strip()
+        state_value = _lebenswert_form_value(
+            parser,
+            "f[all][federal_state]",
+            requested_location,
+        )
+    if state_value:
+        form_values.append(("f[all][federal_state]", state_value))
+
+    response = _request_after_pause(
+        action,
+        data=urlencode(form_values).encode("utf-8"),
+        error_context="Lebenswert-Suchfilter",
+        extra_headers={
+            "Accept": "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+        },
+    )
+    try:
+        result = json.loads(response.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Lebenswert: Ungültige Suchfilter-Antwort") from exc
+    if not isinstance(result, dict) or not isinstance(result.get("target"), str):
+        raise RuntimeError("Lebenswert: Suchfilter-Antwort enthält keine Zielseite")
+
+    results_url = urljoin(source["url"], result["target"])
+    results_page = _request_after_pause(
+        results_url,
+        error_context="Lebenswert-Wohnungssuche",
+    ).decode("utf-8", errors="replace")
+    offers: list[Offer] = []
+    seen: set[str] = set()
+    for page_url, page in _lebenswert_result_pages(results_url, results_page):
+        for offer in parse_offers(source, page_url, page):
+            if offer.offer_id not in seen:
+                seen.add(offer.offer_id)
+                offers.append(offer)
+    return offers
+
+
+def _fetch_bauhilfe(source: dict[str, Any]) -> list[Offer]:
+    page = _request(source["url"], error_context="Bauhilfe-Angebotsliste").decode(
+        "utf-8", errors="replace"
+    )
+    listings = parse_offers(source, source["url"], page)
+    offers: list[Offer] = []
+    for listing in listings:
+        time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
+        detail_page = _request(
+            listing.url,
+            error_context=f"Bauhilfe-Angebot {listing.url}",
+        ).decode("utf-8", errors="replace")
+        detail_parser = _DocumentParser()
+        detail_parser.feed(detail_page)
+        text = _clean_text(detail_parser.root.text())
+        rent_match = re.search(
+            r"monatliche\s+Belastung\s*:?\s*(?:€\s*)?"
+            r"([\d. ]+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)",
+            text,
+            re.IGNORECASE,
+        )
+        monthly_cost = (
+            _parse_number(rent_match.group(1))
+            if rent_match is not None
+            else None
+        )
+        heading = next(
+            (
+                _clean_text(node.text())
+                for node in detail_parser.root.descendants()
+                if node.tag in {"h1", "h2"} and _clean_text(node.text())
+            ),
+            listing.title,
+        )
+        offers.append(
+            Offer(
+                source=listing.source,
+                title=heading,
+                url=listing.url,
+                location=_extract_location(text) or listing.location,
+                area_m2=_extract_area(text),
+                rooms=_extract_rooms(text),
+                monthly_cost=monthly_cost,
+                purchase_price=None,
+                offer_id=listing.offer_id,
+                searchable_text=text,
+            )
+        )
+    return offers
+
+
+def _fetch_sgn(source: dict[str, Any]) -> list[Offer]:
+    page = _request(source["url"], error_context="SGN-Angebotsliste").decode(
+        "utf-8", errors="replace"
+    )
+    return parse_offers(source, source["url"], page)
 
 
 def _decode_arwag_response(payload: bytes, endpoint: str) -> dict[str, Any]:

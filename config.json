@@ -30,6 +30,27 @@
       "enabled": true
     },
     {
+      "id": "bauhilfe",
+      "name": "Bauhilfe",
+      "url": "https://www.bauhilfe.at/wp/angebote-sofort-wohnen",
+      "enabled": true,
+      "note": "Öffentliche Sofort-Wohnen-Liste; Monatsentgelt und Objektdaten werden von den Angebotsseiten gelesen."
+    },
+    {
+      "id": "nhg",
+      "name": "NHG",
+      "url": "https://www.nhg.at/angebot/",
+      "enabled": true,
+      "note": "Die Suche wird nach Ort, Miete, Zimmern und Monatsentgelt gefiltert; reservierte Einheiten werden ausgeschlossen."
+    },
+    {
+      "id": "lebenswert",
+      "name": "Lebenswert Wohnen",
+      "url": "https://www.lebenswert-wohnen.at/suche",
+      "enabled": true,
+      "note": "Öffentliche Suchmaske für Mietwohnungen; Filter und Ergebnisseiten werden über die Website geladen."
+    },
+    {
       "id": "bwsg",
       "name": "BWSG",
       "url": "https://www.bwsg.at/immobilien/immobilie-suchen/?_vermarktungsart=miete&_objektart=wohnung&_zimmer=3%2C&_wohnflaeche=60%2C&_ort=wien",
@@ -70,6 +91,13 @@
       "name": "FRIEDEN",
       "url": "https://www.frieden.at/immobiliensuche?pt=mietemitgesetzlicherkaufoption&pt=mieteohnekaufoption&ty=Flat&st=Wien&nr=3-_&ar=61-_&pd=_-1532",
       "enabled": true
+    },
+    {
+      "id": "sgn",
+      "name": "SGN",
+      "url": "https://www.sgn.at/suche/filter/bezugsfertig/topart/wohnung.html",
+      "enabled": true,
+      "note": "Nur Mietwohnungen in der bezugsfertigen Suche; Stellplätze und Eigentumsangebote werden ausgeschlossen."
     },
     {
       "id": "arwag",

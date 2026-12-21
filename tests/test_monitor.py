@@ -126,6 +126,244 @@ class OfferParsingTests(unittest.TestCase):
         self.assertIsNone(offers[0].purchase_price)
         self.assertEqual(offers[0].location, "1220 Wien")
 
+    def test_bauhilfe_fetch_reads_monthly_burden_from_rental_detail(self) -> None:
+        source = {
+            "id": "bauhilfe",
+            "name": "Bauhilfe",
+            "url": "https://www.bauhilfe.at/wp/angebote-sofort-wohnen",
+        }
+        listing_page = """
+        <article class="elementor-post elementor-grid-item wohnungen">
+          <a href="/wp/archive/wohnungen/musterwohnung">Musterwohnung</a>
+          <p>1220 Wien, Musterstraße 1</p>
+        </article>
+        """
+        detail_page = """
+        <h1>Musterstraße 1/4</h1>
+        <p>1220 Wien Musterstraße 1</p>
+        <p>3 Zimmer, 78,5 m²</p>
+        <p>Monatliche Belastung: € 834,38</p>
+        <p>Eigentumsoption: nein</p>
+        """
+
+        with (
+            patch(
+                "monitor._request",
+                side_effect=[
+                    listing_page.encode("utf-8"),
+                    detail_page.encode("utf-8"),
+                ],
+            ) as request,
+            patch("monitor.time.sleep"),
+        ):
+            offers = fetch_source(source)
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].title, "Musterstraße 1/4")
+        self.assertEqual(offers[0].location, "1220 Wien")
+        self.assertEqual(offers[0].rooms, 3)
+        self.assertEqual(offers[0].area_m2, 78.5)
+        self.assertEqual(offers[0].monthly_cost, 834.38)
+        self.assertIsNone(offers[0].purchase_price)
+        self.assertEqual(request.call_count, 2)
+
+    def test_nhg_excludes_reserved_and_unavailable_units(self) -> None:
+        source = {
+            "id": "nhg",
+            "name": "NHG",
+            "url": "https://www.nhg.at/angebot/",
+        }
+        search_page = """
+        <div class="map__group-content">
+          <p>1100 Wien Musterstraße 1</p>
+        </div>
+        <a href="/Projekte/Details/?id=123&topId=99">Zum Projekt</a>
+        """
+        project_page = """
+        <div class="dropdown">
+          <header class="dropdown__head" data-top-id="101">
+            <div class="dropdown__title">
+              <span>3 Zimmer | 82 m² | monatliche Kosten: € 1.200,00</span>
+              <span>1100 Wien Musterstraße 1</span>
+              <span>Top 2/5</span>
+            </div>
+          </header>
+          <div class="dropdown__body">Verfügbar</div>
+        </div>
+        <div class="dropdown">
+          <header class="dropdown__head" data-top-id="102">
+            <div class="dropdown__title">
+              <span>4 Zimmer | 90 m² | monatliche Kosten: € 1.400,00</span>
+              <span>1100 Wien Musterstraße 1</span>
+              <span>Top 3/5</span>
+            </div>
+          </header>
+          <div class="dropdown__body">Reserviert</div>
+        </div>
+        <div class="dropdown">
+          <header class="dropdown__head" data-top-id="103">
+            <div class="dropdown__title">
+              <span>3 Zimmer | 80 m² | monatliche Kosten: € 1.100,00</span>
+              <span>1100 Wien Musterstraße 1</span>
+              <span>Top 4/5</span>
+            </div>
+          </header>
+          <div class="dropdown__body">Nicht verfügbar</div>
+        </div>
+        """
+
+        with (
+            patch(
+                "monitor._request",
+                side_effect=[
+                    search_page.encode("utf-8"),
+                    project_page.encode("utf-8"),
+                ],
+            ) as request,
+            patch("monitor.time.sleep"),
+        ):
+            offers = fetch_source(
+                source,
+                {
+                    "locations": ["Wien"],
+                    "min_rooms": 3,
+                    "max_monthly_cost": 1500,
+                },
+            )
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].title, "1100 Wien Musterstraße 1 – Top 2/5")
+        self.assertEqual(offers[0].area_m2, 82)
+        self.assertEqual(offers[0].rooms, 3)
+        self.assertEqual(offers[0].monthly_cost, 1200)
+        self.assertIn("topId=101", offers[0].url)
+        self.assertTrue(matches_filters(offers[0], {
+            "locations": ["Wien"],
+            "min_rooms": 3,
+            "max_monthly_cost": 1500,
+        }))
+        search_query = parse_qs(urlsplit(request.call_args_list[0].args[0]).query)
+        self.assertEqual(search_query["city"], ["Wien"])
+        self.assertEqual(search_query["rechtsform"], ["miete"])
+        self.assertEqual(search_query["rooms"], ["3+4"])
+        self.assertEqual(search_query["rent"], ["1500"])
+
+    def test_lebenswert_posts_apartment_rental_filters(self) -> None:
+        source = {
+            "id": "lebenswert",
+            "name": "Lebenswert Wohnen",
+            "url": "https://www.lebenswert-wohnen.at/suche",
+        }
+        search_form = """
+        <form action="/search/suche/584516?sort_by=">
+          <select name="f[all][realty_type][]">
+            <option value="2">Wohnung</option>
+          </select>
+          <select name="f[all][federal_state]">
+            <option value="134">Wien</option>
+          </select>
+        </form>
+        """
+        results = """
+        <div class="realty-wrapper">
+          <h3>Schöne Wohnung mit Loggia</h3>
+          <a href="/objekt/123">Details ansehen</a>
+          <span class="zip-city">1220 Wien</span>
+          <p>3 Zimmer | 78 m² | Miete € 1.200,00 | Stellplatz optional</p>
+        </div>
+        """
+
+        with (
+            patch(
+                "monitor._request",
+                side_effect=[
+                    search_form.encode("utf-8"),
+                    b'{"target":"/suche?from=123"}',
+                    results.encode("utf-8"),
+                ],
+            ) as request,
+            patch("monitor.time.sleep"),
+        ):
+            offers = fetch_source(
+                source,
+                {
+                    "locations": ["Wien"],
+                    "min_rooms": 3,
+                    "max_monthly_cost": 1500,
+                },
+            )
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].title, "Schöne Wohnung mit Loggia")
+        self.assertEqual(offers[0].location, "1220 Wien")
+        self.assertEqual(offers[0].rooms, 3)
+        self.assertEqual(offers[0].monthly_cost, 1200)
+        self.assertTrue(matches_filters(offers[0], {
+            "locations": ["Wien"],
+            "min_rooms": 3,
+            "max_monthly_cost": 1500,
+        }))
+        form_data = parse_qs(request.call_args_list[1].kwargs["data"].decode())
+        self.assertEqual(form_data["f[all][marketing_type]"], ["rent"])
+        self.assertEqual(form_data["f[all][realty_type][]"], ["2"])
+        self.assertEqual(form_data["f[all][rooms][min]"], ["3"])
+        self.assertEqual(form_data["f[all][price][max]"], ["1500"])
+        self.assertEqual(form_data["f[all][federal_state]"], ["134"])
+
+    def test_sgn_only_includes_rental_apartment_rows(self) -> None:
+        source = {
+            "id": "sgn",
+            "name": "SGN",
+            "url": "https://www.sgn.at/suche/filter/bezugsfertig/topart/wohnung.html",
+        }
+        page = """
+        <div class="row object">
+          1100 Wien Musterstraße 1 3 Einheiten
+          <div class="table_wrapper">
+            <table><tbody>
+              <tr>
+                <td class="typ grow">Wohnung</td>
+                <td>2/3</td>
+                <td>Miete</td>
+                <td>3 Zi</td>
+                <td>72,5 m²</td>
+                <td>845,00 €</td>
+                <td><a href="suche/wohnung/id/23526.html">Wohnung</a></td>
+              </tr>
+              <tr>
+                <td class="typ grow">Wohnung</td>
+                <td>2/4</td>
+                <td>Kauf</td>
+                <td>3 Zi</td>
+                <td>72,5 m²</td>
+                <td>245.000,00 €</td>
+                <td><a href="suche/wohnung/id/23527.html">Wohnung</a></td>
+              </tr>
+              <tr>
+                <td class="typ grow">Stellplatz</td>
+                <td>2/5</td>
+                <td>Miete</td>
+                <td></td>
+                <td></td>
+                <td>80,00 €</td>
+                <td><a href="suche/wohnung/id/23528.html">Stellplatz</a></td>
+              </tr>
+            </tbody></table>
+          </div>
+        </div>
+        """
+
+        with patch("monitor._request", return_value=page.encode("utf-8")):
+            offers = fetch_source(source)
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].url, "https://www.sgn.at/suche/wohnung/id/23526.html")
+        self.assertEqual(offers[0].title, "Musterstraße 1 – Top 2/3")
+        self.assertEqual(offers[0].location, "1100 Wien")
+        self.assertEqual(offers[0].rooms, 3)
+        self.assertEqual(offers[0].area_m2, 72.5)
+        self.assertEqual(offers[0].monthly_cost, 845)
+
     def test_wiensued_only_includes_immediately_available_objects(self) -> None:
         source = {"id": "wiensued", "name": "Wien-Süd"}
         page = """
