@@ -135,6 +135,9 @@ class OfferParsingTests(unittest.TestCase):
         }
         listing_page = """
         <article class="elementor-post elementor-grid-item wohnungen">
+          <a href="/wp/archive/wohnungen/timeout">Timeout-Wohnung</a>
+        </article>
+        <article class="elementor-post elementor-grid-item wohnungen">
           <a href="/wp/archive/wohnungen/musterwohnung">Musterwohnung</a>
           <p>1220 Wien, Musterstraße 1</p>
         </article>
@@ -147,15 +150,18 @@ class OfferParsingTests(unittest.TestCase):
         <p>Eigentumsoption: nein</p>
         """
 
+        output = StringIO()
         with (
             patch(
                 "monitor._request",
                 side_effect=[
                     listing_page.encode("utf-8"),
+                    SourceTimeoutError("The read operation timed out"),
                     detail_page.encode("utf-8"),
                 ],
             ) as request,
             patch("monitor.time.sleep"),
+            redirect_stdout(output),
         ):
             offers = fetch_source(source)
 
@@ -166,7 +172,12 @@ class OfferParsingTests(unittest.TestCase):
         self.assertEqual(offers[0].area_m2, 78.5)
         self.assertEqual(offers[0].monthly_cost, 834.38)
         self.assertIsNone(offers[0].purchase_price)
-        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(
+            request.call_args_list[1].kwargs["timeout_seconds"],
+            15,
+        )
+        self.assertIn("Detailangebot wird übersprungen", output.getvalue())
 
     def test_lebenswert_posts_apartment_rental_filters(self) -> None:
         source = {
@@ -606,6 +617,68 @@ class OfferParsingTests(unittest.TestCase):
         self.assertTrue(all(unit.url == project.url for unit in units))
         filters = {"locations": ["Wien"], "min_rooms": 3, "max_monthly_cost": 1500}
         self.assertFalse(any(matches_filters(unit, filters) for unit in units))
+
+    def test_wohnenat_unknown_project_count_is_sent_as_link_once(self) -> None:
+        source = {
+            "id": "wohnenat",
+            "name": "wohnen.at",
+            "url": "https://www.wohnen.at/immobilienangebot/genossenschaftswohnung/",
+        }
+        project_url = (
+            "https://www.wohnen.at/immobilienangebot/genossenschaftswohnung/"
+            "elisenstrasse-31-korbgasse-13-1230-wien/"
+        )
+        project_page = """
+        <a class="app-SearchResultBlock-Result"
+           href="/immobilienangebot/genossenschaftswohnung/elisenstrasse-31-korbgasse-13-1230-wien/">
+          <h3>
+            <span>1230 Wien · Elisenstraße 31 / Korbgasse 13</span>
+            <span>Elisenstraße 31 - Korbgasse 13</span>
+          </h3>
+          <div>Miete Bezugsfertig</div>
+        </a>
+        """
+        with patch("monitor._request", return_value=project_page.encode("utf-8")):
+            projects = fetch_source(source)
+
+        self.assertEqual(len(projects), 1)
+        project = projects[0]
+        self.assertEqual(project.url, project_url)
+        self.assertIsNone(project.project_units)
+
+        state = {
+            "__source_initialized__wohnenat": datetime.now(timezone.utc).isoformat()
+        }
+        with patch("monitor.time.sleep"), redirect_stdout(StringIO()):
+            offers = _fetch_changed_wohnenat_units(projects, state, False, False)
+            repeated_offers = _fetch_changed_wohnenat_units(
+                projects,
+                state,
+                False,
+                False,
+            )
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].url, project_url)
+        self.assertTrue(offers[0].project_link_only)
+        message = format_message(offers[0])
+        self.assertIn("Wohnungsanzahl nicht erkennbar", message)
+        self.assertIn(project_url, message)
+        self.assertEqual(repeated_offers, [])
+        self.assertIn(
+            f"__wohnenat_project__{project.offer_id}:unknown",
+            state,
+        )
+        self.assertTrue(
+            matches_filters(
+                offers[0],
+                {
+                    "locations": ["Wien"],
+                    "min_rooms": 3,
+                    "max_monthly_cost": 1500,
+                },
+            )
+        )
 
     def test_siedlungsunion_parses_rent_and_filters_rooms_and_monthly_cost(self) -> None:
         source = {"id": "siedlungsunion", "name": "Siedlungsunion"}

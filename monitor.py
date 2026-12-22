@@ -16,7 +16,7 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from http.cookiejar import CookieJar
@@ -36,6 +36,7 @@ USER_AGENT = (
 )
 REQUEST_TIMEOUT_SECONDS = 5
 BWSG_REQUEST_TIMEOUT_SECONDS = 20
+BAUHILFE_DETAIL_TIMEOUT_SECONDS = 15
 MIN_REQUEST_INTERVAL_SECONDS = 1.5
 MAX_SOZIALBAU_PAGES = 2
 MAX_LEBENSWERT_PAGES = 20
@@ -108,6 +109,7 @@ class Offer:
     rooms_max: float | None = None
     project_units: int | None = None
     ignore_monthly_cost_filter: bool = False
+    project_link_only: bool = False
 
 
 class _Node:
@@ -962,6 +964,8 @@ def matches_filters(offer: Offer, filters: dict[str, Any]) -> bool:
         ),
     )
     for key, actual, compare in numeric_filters:
+        if offer.project_link_only:
+            continue
         limit = filters.get(key)
         if limit is None or (
             key == "max_monthly_cost"
@@ -987,6 +991,10 @@ def format_message(offer: Offer, test_run: bool = False) -> str:
         f"<b>{html.escape(offer.title)}</b>",
         f"<b>Anbieter:</b> {html.escape(offer.source)}",
     ]
+    if offer.project_link_only:
+        details.append(
+            "<b>Hinweis:</b> Wohnungsanzahl nicht erkennbar; bitte Projektseite prüfen."
+        )
     if offer.location:
         details.append(f"<b>Ort:</b> {html.escape(offer.location)}")
     if offer.area_m2 is not None:
@@ -1291,10 +1299,18 @@ def _fetch_bauhilfe(source: dict[str, Any]) -> list[Offer]:
     offers: list[Offer] = []
     for listing in listings:
         time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
-        detail_page = _request(
-            listing.url,
-            error_context=f"Bauhilfe-Angebot {listing.url}",
-        ).decode("utf-8", errors="replace")
+        try:
+            detail_page = _request(
+                listing.url,
+                error_context=f"Bauhilfe-Angebot {listing.url}",
+                timeout_seconds=BAUHILFE_DETAIL_TIMEOUT_SECONDS,
+            ).decode("utf-8", errors="replace")
+        except (SourceTimeoutError, SourceAccessDeniedError) as exc:
+            print(
+                f"Bauhilfe: Detailangebot wird übersprungen: {exc}",
+                flush=True,
+            )
+            continue
         detail_parser = _DocumentParser()
         detail_parser.feed(detail_page)
         text = _clean_text(detail_parser.root.text())
@@ -1633,10 +1649,6 @@ def _fetch_wohnenat_projects(source: dict[str, Any]) -> list[Offer]:
 
         card = _clean_text(node.text())
         units_match = re.search(r"\b(\d+)\s+Wohnungen?\b", card, re.IGNORECASE)
-        if units_match is None:
-            raise RuntimeError(
-                f"wohnen.at: Wohnungsanzahl im Projekt nicht erkannt: {project_url}"
-            )
         headline = next(
             (child for child in node.descendants() if child.tag == "h3"),
             None,
@@ -1671,7 +1683,9 @@ def _fetch_wohnenat_projects(source: dict[str, Any]) -> list[Offer]:
                 purchase_price=None,
                 offer_id=identity,
                 searchable_text=card,
-                project_units=int(units_match.group(1)),
+                project_units=(
+                    int(units_match.group(1)) if units_match is not None else None
+                ),
             )
         )
     return projects
@@ -1766,19 +1780,25 @@ def _fetch_changed_wohnenat_units(
     if baseline_key not in state and not dry_run and not notify_existing:
         timestamp = datetime.now(timezone.utc).isoformat()
         for project in projects:
-            if project.project_units is None:
-                raise RuntimeError("wohnen.at: Projekt ohne Wohnungsanzahl")
-            state[_wohnenat_project_state_prefix(project) + str(project.project_units)] = timestamp
+            project_version = (
+                str(project.project_units)
+                if project.project_units is not None
+                else "unknown"
+            )
+            state[_wohnenat_project_state_prefix(project) + project_version] = timestamp
         state[baseline_key] = timestamp
         print("wohnen.at: Ausgangsbestand gespeichert; keine Erstbenachrichtigungen")
         return []
 
     offers: list[Offer] = []
     for project in projects:
-        if project.project_units is None:
-            raise RuntimeError("wohnen.at: Projekt ohne Wohnungsanzahl")
         prefix = _wohnenat_project_state_prefix(project)
-        state_key = prefix + str(project.project_units)
+        project_version = (
+            str(project.project_units)
+            if project.project_units is not None
+            else "unknown"
+        )
+        state_key = prefix + project_version
         previous_keys = [key for key in state if key.startswith(prefix)]
         changed = state_key not in state
         if not changed and not notify_existing:
@@ -1788,6 +1808,9 @@ def _fetch_changed_wohnenat_units(
             if key != state_key:
                 del state[key]
         state[state_key] = datetime.now(timezone.utc).isoformat()
+        if project.project_units is None:
+            offers.append(replace(project, project_link_only=True))
+            continue
         time.sleep(MIN_REQUEST_INTERVAL_SECONDS)
         offers.extend(_fetch_wohnenat_units(project))
     state[baseline_key] = datetime.now(timezone.utc).isoformat()

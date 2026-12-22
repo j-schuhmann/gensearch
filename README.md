@@ -47,7 +47,9 @@ mit Link zum Inserat. Er benötigt keine zusätzlichen Python-Pakete.
    nach dem ersten Lauf nur bei neuen Projekten oder geänderter Wohnungsanzahl
    gelesen; beim ersten Lauf wird der aktuelle Stand als Ausgangsbestand
    gespeichert. Verfügbare Einheiten werden einzeln nach den gemeinsamen
-   Filtern geprüft.
+   Filtern geprüft. Ist in der Projektliste keine Wohnungsanzahl erkennbar,
+   wird der Projektlink einmalig gesendet; mangels Wohnungsdaten können die
+   Zimmer- und Preisfilter für diesen Hinweis nicht geprüft werden.
    Siedlungsunion wird über die Liste „Sofort Wohnen“ abgefragt. Die
    Monatsentgelte werden aus dem Euro-Symbol im Inserat gelesen; ausdrücklich
    als Eigentum ausgewiesene Kaufangebote werden ausgeschlossen.
