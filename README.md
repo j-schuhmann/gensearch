@@ -141,20 +141,3 @@ verhindert normalerweise doppelte Benachrichtigungen. Nach erfolgreichem Test
 kann der GitHub-`schedule`-Trigger entfernt werden, wenn cron-job.org der einzige
 Zeitplan sein soll.
 
-## Quellenhinweise
-
-SOZIALBAUs öffentliche Liste „Sofort verfügbar“ wird ohne Anmeldung über den
-Seitenaufruf und dessen öffentliche AJAX-Navigation abgerufen. Dabei werden
-höchstens zwei Ergebnisseiten gelesen; weitere Ergebnisseiten bleiben
-unberücksichtigt. Die Seite stellt keinen stabilen Einzel-Link pro Wohnung
-bereit; die Telegram-Nachricht verlinkt deshalb auf die Angebotsliste und nennt
-Adresse und Objektdaten. Zwischen SOZIALBAU-Aufrufen sowie zwischen den übrigen
-Anbietern liegen mindestens 1,5 Sekunden. ÖSW erlaubt pro Abruf nur eine
-Zimmeranzahl; der Monitor fragt deshalb 3 und 4 Zimmer einzeln ab. Bei Quellen
-mit Zimmer-Spannen wird die Spanne angezeigt und ein Treffer gewertet, wenn sie
-die Zimmer-Untergrenze erfüllt. Bei Änderungen am HTML-Markup müssen die Parser
-in `monitor.py` angepasst werden. Bei einem HTTP-Timeout wird die betroffene
-Quelle protokolliert und für diesen Lauf übersprungen; ebenso wird bei HTTP 403
-die betroffene Quelle als zugriffsverweigert protokolliert und übersprungen.
-Die übrigen Quellen werden weiter abgefragt. Andere Abruffehler bleiben
-sichtbar und brechen den Lauf ab.
